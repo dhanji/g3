@@ -219,6 +219,8 @@ struct GeminiCandidate {
 #[serde(rename_all = "camelCase")]
 struct GeminiUsageMetadata {
     prompt_token_count: Option<u32>,
+    /// Implicit-cache hits — a SUBSET of prompt_token_count.
+    cached_content_token_count: Option<u32>,
     candidates_token_count: Option<u32>,
     total_token_count: Option<u32>,
 }
@@ -413,13 +415,18 @@ fn extract_tool_calls_from_parts(parts: &[GeminiPart]) -> Vec<ToolCall> {
 /// Convert Gemini usage metadata to g3 Usage
 fn convert_usage(metadata: Option<&GeminiUsageMetadata>) -> Usage {
     match metadata {
-        Some(m) => Usage {
-            prompt_tokens: m.prompt_token_count.unwrap_or(0),
-            completion_tokens: m.candidates_token_count.unwrap_or(0),
-            total_tokens: m.total_token_count.unwrap_or(0),
-            cache_creation_tokens: 0,
-            cache_read_tokens: 0,
-        },
+        Some(m) => {
+            // Report like Anthropic: prompt_tokens = UNCACHED input only, so
+            // cost/caching stats don't bill cache hits at the full rate.
+            let cached = m.cached_content_token_count.unwrap_or(0);
+            Usage {
+                prompt_tokens: m.prompt_token_count.unwrap_or(0).saturating_sub(cached),
+                completion_tokens: m.candidates_token_count.unwrap_or(0),
+                total_tokens: m.total_token_count.unwrap_or(0),
+                cache_creation_tokens: 0,
+                cache_read_tokens: cached,
+            }
+        }
         None => Usage {
             prompt_tokens: 0,
             completion_tokens: 0,
@@ -986,6 +993,18 @@ mod tests {
         let (contents, _) = convert_messages(&messages);
         let v = serde_json::to_value(&contents).unwrap();
         assert!(v[0]["parts"][0]["text"].as_str().unwrap().contains("X"), "{}", v);
+    }
+
+    #[test]
+    fn implicit_cache_hits_are_reported_as_cache_reads() {
+        // Gemini caches implicitly; cachedContentTokenCount is a SUBSET of
+        // promptTokenCount, billed at the discounted rate.
+        let m: GeminiUsageMetadata = serde_json::from_str(
+            r#"{"promptTokenCount":1000,"cachedContentTokenCount":800,"candidatesTokenCount":50,"totalTokenCount":1050}"#,
+        ).unwrap();
+        let u = convert_usage(Some(&m));
+        assert_eq!(u.cache_read_tokens, 800);
+        assert_eq!(u.prompt_tokens, 200, "uncached input only, as Anthropic reports it");
     }
 
     #[test]
