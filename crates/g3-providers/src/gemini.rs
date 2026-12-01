@@ -129,21 +129,41 @@ struct GeminiContent {
     parts: Vec<GeminiPart>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(untagged)]
-enum GeminiPart {
-    Text {
-        text: String,
-    },
-    FunctionCall {
-        #[serde(rename = "functionCall")]
-        function_call: GeminiFunctionCall,
-    },
-    FunctionResponse {
-        #[serde(rename = "functionResponse")]
-        function_response: GeminiFunctionResponse,
-    },
+/// One part of a Gemini content turn.
+///
+/// A struct of optional fields rather than an untagged enum: real parts mix
+/// keys (`functionCall` + `thoughtSignature`, `text` + `thought`), and an
+/// untagged enum silently dropped whichever key it did not model — which is
+/// how the thought signature was being thrown away.
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+struct GeminiPart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    /// A thought-summary part; never shown as reply text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thought: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function_call: Option<GeminiFunctionCall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    function_response: Option<GeminiFunctionResponse>,
+    /// Opaque reasoning token (Gemini 3+). Must be echoed back on the same
+    /// functionCall part or the model loses its chain of thought (and strict
+    /// models 400 the request).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thought_signature: Option<String>,
 }
+
+impl GeminiPart {
+    fn text(t: impl Into<String>) -> Self {
+        Self { text: Some(t.into()), ..Default::default() }
+    }
+}
+
+/// `Message.thinking_blocks` entry type for a Gemini thought signature.
+/// Anthropic's replay drops unrecognised block types, so a chat switched
+/// between providers degrades instead of 400ing.
+const SIGNATURE_BLOCK: &str = "gemini_thought_signature";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct GeminiFunctionCall {
@@ -207,42 +227,143 @@ struct GeminiUsageMetadata {
 // Message Conversion
 // ============================================================================
 
-/// Convert g3 messages to Gemini format
-/// 
-/// Key differences:
-/// - Gemini uses "model" instead of "assistant"
-/// - System messages go in system_instruction, not contents
-/// - Gemini uses "parts" array with text objects
+/// Convert g3 messages to Gemini format.
+///
+/// - "assistant" -> "model"; system messages go in `system_instruction`.
+/// - A tool call replays as a `functionCall` part (with its thought signature)
+///   and its result as a `functionResponse` part — NOT as text. Flattened to
+///   text, the model never sees its own calls and repeats them (1 Dec 2026).
+/// - A batch (`continues_batch`) folds into ONE model turn and ONE response
+///   turn, matching what the model actually emitted.
+/// - Empty text parts are never sent.
 fn convert_messages(messages: &[Message]) -> (Vec<GeminiContent>, Option<GeminiContent>) {
-    let mut contents = Vec::new();
+    use std::collections::HashMap;
+
+    let mut contents: Vec<GeminiContent> = Vec::new();
     let mut system_instruction = None;
+    let mut call_names: HashMap<String, String> = HashMap::new();
+    // Signatures for the batch in progress, by call index within the batch.
+    let mut batch_sigs: HashMap<usize, String> = HashMap::new();
+    let mut batch_index: usize = 0;
+    // Index in `contents` of the model turn holding the current batch.
+    let mut batch_model_turn: Option<usize> = None;
+    let mut batch_response_turn: Option<usize> = None;
+
+    let push_text = |contents: &mut Vec<GeminiContent>, role: &str, text: &str| {
+        if !text.trim().is_empty() {
+            contents.push(GeminiContent {
+                role: Some(role.to_string()),
+                parts: vec![GeminiPart::text(text)],
+            });
+        }
+    };
 
     for msg in messages {
         match msg.role {
             MessageRole::System => {
-                // System messages go to system_instruction
                 system_instruction = Some(GeminiContent {
-                    role: None, // system_instruction doesn't need a role
-                    parts: vec![GeminiPart::Text { text: msg.content.clone() }],
+                    role: None,
+                    parts: vec![GeminiPart::text(msg.content.clone())],
                 });
+            }
+            MessageRole::Assistant if !msg.tool_calls.is_empty() => {
+                let continuing = msg.continues_batch && batch_model_turn.is_some();
+                if !continuing {
+                    batch_index = 0;
+                    batch_sigs = signatures_from_blocks(&msg.thinking_blocks);
+                    batch_response_turn = None;
+                }
+                let mut parts = Vec::new();
+                if !msg.content.trim().is_empty() {
+                    parts.push(GeminiPart::text(msg.content.clone()));
+                }
+                for tc in &msg.tool_calls {
+                    call_names.insert(tc.id.clone(), tc.name.clone());
+                    parts.push(GeminiPart {
+                        function_call: Some(GeminiFunctionCall {
+                            name: tc.name.clone(),
+                            args: tc.input.clone(),
+                        }),
+                        thought_signature: batch_sigs.remove(&batch_index),
+                        ..Default::default()
+                    });
+                    batch_index += 1;
+                }
+                match (continuing, batch_model_turn) {
+                    (true, Some(i)) => contents[i].parts.extend(parts),
+                    _ => {
+                        contents.push(GeminiContent { role: Some("model".into()), parts });
+                        batch_model_turn = Some(contents.len() - 1);
+                    }
+                }
+            }
+            MessageRole::User if msg.tool_result_id.is_some() => {
+                let id = msg.tool_result_id.as_deref().unwrap_or_default();
+                let Some(name) = call_names.get(id).cloned() else {
+                    // The call is gone (compaction); a nameless functionResponse
+                    // is a 400, so keep the content as plain text.
+                    push_text(&mut contents, "user", &msg.content);
+                    continue;
+                };
+                let result = msg.content.strip_prefix("Tool result: ").unwrap_or(&msg.content);
+                let part = GeminiPart {
+                    function_response: Some(GeminiFunctionResponse {
+                        name,
+                        response: serde_json::json!({ "result": result }),
+                    }),
+                    ..Default::default()
+                };
+                match batch_response_turn {
+                    Some(i) if i + 1 == contents.len() => contents[i].parts.push(part),
+                    _ => {
+                        contents.push(GeminiContent { role: Some("user".into()), parts: vec![part] });
+                        batch_response_turn = Some(contents.len() - 1);
+                    }
+                }
             }
             MessageRole::User => {
-                contents.push(GeminiContent {
-                    role: Some("user".to_string()),
-                    parts: vec![GeminiPart::Text { text: msg.content.clone() }],
-                });
+                batch_model_turn = None;
+                push_text(&mut contents, "user", &msg.content);
             }
             MessageRole::Assistant => {
-                // Gemini uses "model" instead of "assistant"
-                contents.push(GeminiContent {
-                    role: Some("model".to_string()),
-                    parts: vec![GeminiPart::Text { text: msg.content.clone() }],
-                });
+                batch_model_turn = None;
+                push_text(&mut contents, "model", &msg.content);
             }
         }
     }
 
     (contents, system_instruction)
+}
+
+/// Thought signatures stored on a message, keyed by call index in its batch.
+fn signatures_from_blocks(blocks: &[serde_json::Value]) -> std::collections::HashMap<usize, String> {
+    blocks
+        .iter()
+        .filter(|b| b["type"] == SIGNATURE_BLOCK)
+        .filter_map(|b| {
+            Some((b["call_index"].as_u64()? as usize, b["signature"].as_str()?.to_string()))
+        })
+        .collect()
+}
+
+/// Thought signatures on the functionCall parts of one response, as
+/// `thinking_blocks` entries. `first_index` = calls already seen in this
+/// response (streaming delivers parts across chunks).
+fn extract_thought_signatures(parts: &[GeminiPart], first_index: usize) -> Vec<serde_json::Value> {
+    parts
+        .iter()
+        .filter(|p| p.function_call.is_some())
+        .enumerate()
+        .filter_map(|(i, p)| {
+            p.thought_signature.as_ref().map(|sig| {
+                serde_json::json!({
+                    "type": SIGNATURE_BLOCK,
+                    "call_index": first_index + i,
+                    "signature": sig,
+                })
+            })
+        })
+        .collect()
 }
 
 /// Convert g3 tools to Gemini format
@@ -269,13 +390,8 @@ fn convert_tools(tools: &[Tool]) -> Vec<GeminiTool> {
 fn extract_text_from_parts(parts: &[GeminiPart]) -> String {
     parts
         .iter()
-        .filter_map(|part| {
-            if let GeminiPart::Text { text } = part {
-                Some(text.as_str())
-            } else {
-                None
-            }
-        })
+        .filter(|part| part.thought != Some(true))
+        .filter_map(|part| part.text.as_deref())
         .collect::<Vec<_>>()
         .join("")
 }
@@ -285,15 +401,11 @@ fn extract_tool_calls_from_parts(parts: &[GeminiPart]) -> Vec<ToolCall> {
     parts
         .iter()
         .filter_map(|part| {
-            if let GeminiPart::FunctionCall { function_call } = part {
-                Some(ToolCall {
-                    id: format!("call_{}", nanoid::nanoid!(8)),
-                    tool: function_call.name.clone(),
-                    args: function_call.args.clone(),
-                })
-            } else {
-                None
-            }
+            part.function_call.as_ref().map(|function_call| ToolCall {
+                id: format!("call_{}", nanoid::nanoid!(8)),
+                tool: function_call.name.clone(),
+                args: function_call.args.clone(),
+            })
         })
         .collect()
 }
@@ -336,7 +448,10 @@ fn convert_finish_reason(reason: Option<&str>) -> Option<String> {
 /// Parse a streaming chunk from Gemini's SSE response
 /// 
 /// Gemini streams JSON objects, one per line (not SSE format with "data:" prefix)
-fn parse_streaming_chunk(data: &str) -> Option<(String, Option<Vec<ToolCall>>, Option<String>, Option<GeminiUsageMetadata>)> {
+/// Returns (text, tool calls, finish reason, usage, thought-signature blocks).
+/// Signature `call_index` is relative to this chunk; `process_stream` offsets it.
+#[allow(clippy::type_complexity)]
+fn parse_streaming_chunk(data: &str) -> Option<(String, Option<Vec<ToolCall>>, Option<String>, Option<GeminiUsageMetadata>, Vec<serde_json::Value>)> {
     // Skip empty lines
     let data = data.trim();
     if data.is_empty() {
@@ -360,12 +475,14 @@ fn parse_streaming_chunk(data: &str) -> Option<(String, Option<Vec<ToolCall>>, O
     let text = extract_text_from_parts(&content.parts);
     let tool_calls = extract_tool_calls_from_parts(&content.parts);
     let finish_reason = convert_finish_reason(candidate.finish_reason.as_deref());
-    
+    let signatures = extract_thought_signatures(&content.parts, 0);
+
     Some((
         text,
         if tool_calls.is_empty() { None } else { Some(tool_calls) },
         finish_reason,
         response.usage_metadata,
+        signatures,
     ))
 }
 
@@ -379,6 +496,7 @@ async fn process_stream(
     let mut last_usage: Option<GeminiUsageMetadata> = None;
     let mut last_finish_reason: Option<String> = None;
     let mut pending_tool_calls: Vec<ToolCall> = Vec::new();
+    let mut pending_signatures: Vec<serde_json::Value> = Vec::new();
 
     while let Some(chunk_result) = response.chunk().await.transpose() {
         match chunk_result {
@@ -396,7 +514,14 @@ async fn process_stream(
                 // Gemini streams as JSON array elements or newline-delimited JSON
                 // Try to parse complete JSON objects from the buffer
                 while let Some(parsed) = try_parse_json_from_buffer(&mut buffer) {
-                    if let Some((content, tool_calls, finish_reason, usage)) = parse_streaming_chunk(&parsed) {
+                    if let Some((content, tool_calls, finish_reason, usage, sigs)) = parse_streaming_chunk(&parsed) {
+                        // Offset chunk-relative call indices by calls already seen.
+                        let offset = pending_tool_calls.len() as u64;
+                        pending_signatures.extend(sigs.into_iter().map(|mut b| {
+                            let i = b["call_index"].as_u64().unwrap_or(0);
+                            b["call_index"] = serde_json::json!(offset + i);
+                            b
+                        }));
                         // Track usage and finish reason
                         if usage.is_some() {
                             last_usage = usage;
@@ -438,7 +563,7 @@ async fn process_stream(
             stop_reason: None,
             tool_call_streaming: None,
             upstream_ping: false,
-            thinking_blocks: None,
+            thinking_blocks: if pending_signatures.is_empty() { None } else { Some(pending_signatures) },
         };
         if tx.send(Ok(chunk)).await.is_err() {
             return;
@@ -714,7 +839,7 @@ mod tests {
         let result = parse_streaming_chunk(chunk);
         assert!(result.is_some());
 
-        let (text, tool_calls, finish_reason, usage) = result.unwrap();
+        let (text, tool_calls, finish_reason, usage, _) = result.unwrap();
         assert_eq!(text, "Hello");
         assert!(tool_calls.is_none());
         assert_eq!(finish_reason, Some("end_turn".to_string()));
@@ -729,7 +854,7 @@ mod tests {
         let result = parse_streaming_chunk(chunk);
         assert!(result.is_some());
 
-        let (text, tool_calls, _, _) = result.unwrap();
+        let (text, tool_calls, _, _, _) = result.unwrap();
         assert_eq!(text, "");
         assert!(tool_calls.is_some());
         let calls = tool_calls.unwrap();
@@ -761,11 +886,131 @@ mod tests {
     #[test]
     fn test_extract_text_from_parts() {
         let parts = vec![
-            GeminiPart::Text { text: "Hello ".to_string() },
-            GeminiPart::Text { text: "world!".to_string() },
+            GeminiPart::text("Hello "),
+            GeminiPart::text("world!"),
         ];
 
         let text = extract_text_from_parts(&parts);
         assert_eq!(text, "Hello world!");
+    }
+
+    // ---- tool-call replay (2026-12-01) -------------------------------------
+    // The adapter used to flatten history to text: the model never saw its
+    // own functionCall, only an orphan "Tool result: ..." user turn, so it
+    // re-issued the same reads 3-4x (Neon/Carbon smoke test, 1 Dec 2026).
+
+    fn call_msg(id: &str, name: &str, input: serde_json::Value, continues: bool) -> Message {
+        let mut m = Message::new(MessageRole::Assistant, String::new());
+        m.tool_calls.push(crate::MessageToolCall { id: id.into(), name: name.into(), input });
+        m.continues_batch = continues;
+        m
+    }
+
+    fn result_msg(id: &str, text: &str) -> Message {
+        let mut m = Message::new(MessageRole::User, format!("Tool result: {}", text));
+        m.tool_result_id = Some(id.into());
+        m
+    }
+
+    fn no_empty_text_parts(v: &serde_json::Value) {
+        for c in v.as_array().unwrap() {
+            let parts = c["parts"].as_array().unwrap();
+            assert!(!parts.is_empty(), "content with no parts: {}", c);
+            for p in parts {
+                if let Some(t) = p.get("text") {
+                    assert!(!t.as_str().unwrap().is_empty(), "empty text part: {}", c);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tool_round_trip_replays_as_function_call_and_response() {
+        let messages = vec![
+            Message::new(MessageRole::User, "read a".into()),
+            call_msg("c1", "read_file", json!({"file_path": "a"}), false),
+            result_msg("c1", "hello"),
+        ];
+        let (contents, _) = convert_messages(&messages);
+        let v = serde_json::to_value(&contents).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 3, "{}", v);
+        assert_eq!(v[1]["role"], "model");
+        assert_eq!(v[1]["parts"][0]["functionCall"]["name"], "read_file");
+        assert_eq!(v[1]["parts"][0]["functionCall"]["args"]["file_path"], "a");
+        assert_eq!(v[2]["role"], "user");
+        assert_eq!(v[2]["parts"][0]["functionResponse"]["name"], "read_file");
+        assert_eq!(v[2]["parts"][0]["functionResponse"]["response"]["result"], "hello");
+        no_empty_text_parts(&v);
+    }
+
+    #[test]
+    fn batch_folds_into_one_model_turn_and_one_response_turn() {
+        let messages = vec![
+            Message::new(MessageRole::User, "go".into()),
+            call_msg("c1", "read_file", json!({"file_path": "a"}), false),
+            result_msg("c1", "A"),
+            call_msg("c2", "shell", json!({"command": "ls"}), true),
+            result_msg("c2", "B"),
+            Message::new(MessageRole::Assistant, "done".into()),
+        ];
+        let (contents, _) = convert_messages(&messages);
+        let v = serde_json::to_value(&contents).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 4, "{}", v);
+        assert_eq!(v[1]["parts"].as_array().unwrap().len(), 2);
+        assert_eq!(v[1]["parts"][1]["functionCall"]["name"], "shell");
+        assert_eq!(v[2]["parts"].as_array().unwrap().len(), 2);
+        assert_eq!(v[2]["parts"][0]["functionResponse"]["name"], "read_file");
+        assert_eq!(v[2]["parts"][1]["functionResponse"]["response"]["result"], "B");
+        assert_eq!(v[3]["parts"][0]["text"], "done");
+        no_empty_text_parts(&v);
+    }
+
+    #[test]
+    fn sequential_calls_stay_separate_turns() {
+        let messages = vec![
+            Message::new(MessageRole::User, "go".into()),
+            call_msg("c1", "read_file", json!({}), false),
+            result_msg("c1", "A"),
+            call_msg("c2", "read_file", json!({}), false),
+            result_msg("c2", "B"),
+        ];
+        let (contents, _) = convert_messages(&messages);
+        let v = serde_json::to_value(&contents).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 5, "{}", v);
+    }
+
+    #[test]
+    fn orphan_result_without_known_call_falls_back_to_text() {
+        // compaction can drop the call; Gemini 400s on a nameless response
+        let messages = vec![result_msg("gone", "X")];
+        let (contents, _) = convert_messages(&messages);
+        let v = serde_json::to_value(&contents).unwrap();
+        assert!(v[0]["parts"][0]["text"].as_str().unwrap().contains("X"), "{}", v);
+    }
+
+    #[test]
+    fn thought_signature_survives_the_round_trip() {
+        // Gemini 3+ puts the signature on the FIRST functionCall of a step;
+        // it must come back on that same part next request.
+        let chunk = r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"musing","thought":true},{"functionCall":{"name":"read_file","args":{"file_path":"a"}},"thoughtSignature":"SIG1"},{"functionCall":{"name":"shell","args":{}}}]}}]}"#;
+        let (text, calls, _, _, sigs) = parse_streaming_chunk(chunk).unwrap();
+        assert_eq!(text, "", "thought summary leaked as reply text");
+        let calls = calls.unwrap();
+        assert_eq!(calls.len(), 2);
+
+        // core stores the response's blocks on the FIRST call message
+        let mut first = call_msg("c1", "read_file", json!({"file_path": "a"}), false);
+        first.thinking_blocks = sigs;
+        let messages = vec![
+            Message::new(MessageRole::User, "go".into()),
+            first,
+            result_msg("c1", "A"),
+            call_msg("c2", "shell", json!({}), true),
+            result_msg("c2", "B"),
+        ];
+        let (contents, _) = convert_messages(&messages);
+        let v = serde_json::to_value(&contents).unwrap();
+        assert_eq!(v[1]["parts"][0]["thoughtSignature"], "SIG1", "{}", v);
+        assert!(v[1]["parts"][1].get("thoughtSignature").is_none(), "{}", v);
     }
 }
