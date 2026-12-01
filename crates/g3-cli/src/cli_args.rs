@@ -41,6 +41,10 @@ pub struct CommonFlags {
     /// Used by external UIs (e.g. butler.app) to display live streaming without
     /// re-implementing g3's markdown/JSON-filter state machines.
     pub stream_events: Option<PathBuf>,
+    /// `--provider` override (agent mode must honour it — it used to be dropped)
+    pub provider: Option<String>,
+    /// `--model` override for the selected provider
+    pub model: Option<String>,
 }
 
 #[derive(Parser, Clone)]
@@ -232,6 +236,8 @@ impl Cli {
             project: self.project.clone(),
             resume: self.resume.clone(),
             stream_events: self.stream_events.clone(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
         }
     }
 }

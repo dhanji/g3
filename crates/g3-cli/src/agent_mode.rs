@@ -111,25 +111,7 @@ pub async fn run_agent_mode(
     // Always print workspace path (it's part of minimal output)
     print_workspace_path(&workspace_dir);
 
-    // Load config
-    let mut config = g3_config::Config::load(flags.config.as_deref())?;
-
-    // Apply thinning-floor override (e.g. scout's aggressive 5%).
-    if let Some(floor) = flags.thinning_floor {
-        config.agent.thinning_floor_percent = floor;
-    }
-
-    // Apply chrome-headless flag override
-    if flags.chrome_headless {
-        config.webdriver.enabled = true;
-        config.webdriver.browser = g3_config::WebDriverBrowser::ChromeHeadless;
-    }
-
-    // Apply safari flag override
-    if flags.safari {
-        config.webdriver.enabled = true;
-        config.webdriver.browser = g3_config::WebDriverBrowser::Safari;
-    }
+    let config = agent_config(&flags)?;
 
     // Generate the combined system prompt (agent prompt + tool instructions)
     // Note: allow_multiple_tool_calls parameter is deprecated but kept for API compatibility
@@ -359,4 +341,93 @@ pub async fn run_agent_mode(
         G3Status::done();
     }
     Ok(())
+}
+
+/// Config for an agent-mode run: the file plus EVERY CLI override, including
+/// `--provider` / `--model` (which this path used to drop — see tests).
+pub(crate) fn agent_config(flags: &CommonFlags) -> Result<g3_config::Config> {
+    let mut config = g3_config::Config::load_with_overrides(
+        flags.config.as_deref(),
+        flags.provider.clone(),
+        flags.model.clone(),
+    )?;
+
+    // Apply thinning-floor override (e.g. scout's aggressive 5%).
+    if let Some(floor) = flags.thinning_floor {
+        config.agent.thinning_floor_percent = floor;
+    }
+
+    // Apply chrome-headless flag override
+    if flags.chrome_headless {
+        config.webdriver.enabled = true;
+        config.webdriver.browser = g3_config::WebDriverBrowser::ChromeHeadless;
+    }
+
+    // Apply safari flag override
+    if flags.safari {
+        config.webdriver.enabled = true;
+        config.webdriver.browser = g3_config::WebDriverBrowser::Safari;
+    }
+    Ok(config)
+}
+
+#[cfg(test)]
+mod agent_config_tests {
+    //! `--agent` mode used to call `Config::load` and drop `--provider` /
+    //! `--model` on the floor: every butler.app per-chat pin and the global
+    //! model switch were placebos (two Sonnet-pinned chats ran on Opus;
+    //! found 1 Dec 2026 when a "Neon" bake-off run billed as Opus).
+    use super::*;
+
+    fn flags(cfg: &std::path::Path, provider: Option<&str>, model: Option<&str>) -> CommonFlags {
+        CommonFlags {
+            workspace: None,
+            config: Some(cfg.to_string_lossy().into_owned()),
+            new_session: true,
+            quiet: true,
+            chrome_headless: false,
+            safari: false,
+            include_prompt: None,
+            memory_path: None,
+            no_auto_memory: true,
+            thinning_floor: None,
+            project: None,
+            resume: None,
+            stream_events: None,
+            provider: provider.map(String::from),
+            model: model.map(String::from),
+        }
+    }
+
+    fn cfg_file() -> tempfile::NamedTempFile {
+        use std::io::Write;
+        let mut f = tempfile::Builder::new().suffix(".toml").tempfile().unwrap();
+        writeln!(f, "[providers]\ndefault_provider = \"anthropic.default\"\n\n\
+            [providers.anthropic.default]\napi_key = \"x\"\nmodel = \"claude-opus-5-5\"\n\n\
+            [providers.gemini.default]\napi_key = \"y\"\nmodel = \"gemini-3-pro-preview\"\n").unwrap();
+        f
+    }
+
+    #[test]
+    fn model_flag_is_honoured_in_agent_mode() {
+        let f = cfg_file();
+        let c = agent_config(&flags(f.path(), None, Some("claude-fable-5-2"))).unwrap();
+        assert_eq!(c.providers.default_provider, "anthropic.default");
+        assert_eq!(c.providers.anthropic["default"].model, "claude-fable-5-2");
+    }
+
+    #[test]
+    fn provider_and_model_flags_switch_provider_in_agent_mode() {
+        let f = cfg_file();
+        let c = agent_config(&flags(f.path(), Some("gemini.default"), Some("gemini-4-neon"))).unwrap();
+        assert_eq!(c.providers.default_provider, "gemini.default");
+        assert_eq!(c.providers.gemini["default"].model, "gemini-4-neon");
+    }
+
+    #[test]
+    fn no_flags_means_config_default() {
+        let f = cfg_file();
+        let c = agent_config(&flags(f.path(), None, None)).unwrap();
+        assert_eq!(c.providers.anthropic["default"].model, "claude-opus-5-5");
+    }
 }
