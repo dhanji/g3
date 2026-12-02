@@ -325,7 +325,7 @@ fn convert_messages(messages: &[Message]) -> (Vec<GeminiContent>, Option<GeminiC
             }
             MessageRole::User => {
                 batch_model_turn = None;
-                push_text(&mut contents, "user", &msg.content);
+                push_text(&mut contents, "user", &msg.text_for_model());
             }
             MessageRole::Assistant => {
                 batch_model_turn = None;
@@ -787,6 +787,16 @@ impl LLMProvider for GeminiProvider {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn user_turn_stamp_is_sent_to_the_model() {
+        let mut user = Message::new(MessageRole::User, "is it lunch?".to_string());
+        user.sent_stamp = Some("[sent Tue 2 Dec 2026, 7:42pm +11:00]".to_string());
+        let (contents, _) = convert_messages(&[user]);
+        let rendered = serde_json::to_string(&contents).unwrap();
+        assert!(rendered.contains("sent Tue 2 Dec 2026"), "stamp missing: {rendered}");
+        assert!(rendered.contains("is it lunch?"));
+    }
 
     #[test]
     fn test_convert_messages_basic() {

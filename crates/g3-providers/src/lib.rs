@@ -183,6 +183,22 @@ pub struct Message {
     /// apologised for "making them one at a time" after a 5-call batch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continues_batch: bool,
+    /// When this message was minted (UTC). PERSISTED, so a resumed session
+    /// knows how long the conversation sat idle — the gap is what makes a
+    /// next-day continuation read as "yesterday morning" without it.
+    /// `None` for messages written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Wall-clock stamp shown to the MODEL ahead of a user turn, e.g.
+    /// `[sent Tue 2 Dec 2026, 7:42pm +11:00 — 14h since the previous message]`.
+    ///
+    /// Deliberately NOT folded into `content`: consumers (butler.app's
+    /// transcript, its user-text boundary matching, session titles) read
+    /// `content` as the user's own words. Providers render it via
+    /// [`Message::text_for_model`]. Computed ONCE when the turn is added, so
+    /// every replay is byte-identical and the cache prefix holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_stamp: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,6 +396,18 @@ impl Message {
         Self::generate_id()
     }
 
+    /// The text a provider should send for this message: `sent_stamp` (if
+    /// any) on its own line, then `content`. The one funnel every provider's
+    /// user-text path goes through.
+    pub fn text_for_model(&self) -> std::borrow::Cow<'_, str> {
+        match self.sent_stamp.as_deref() {
+            Some(stamp) if !stamp.is_empty() && self.tool_result_id.is_none() => {
+                std::borrow::Cow::Owned(format!("{}\n{}", stamp, self.content))
+            }
+            _ => std::borrow::Cow::Borrowed(&self.content),
+        }
+    }
+
     /// Create a new message with optional cache control
     pub fn new(role: MessageRole, content: String) -> Self {
         Self {
@@ -393,6 +421,8 @@ impl Message {
             tool_result_id: None,
             thinking_blocks: Vec::new(),
             continues_batch: false,
+            created_at: Some(chrono::Utc::now()),
+            sent_stamp: None,
         }
     }
 
@@ -413,6 +443,8 @@ impl Message {
             tool_result_id: None,
             thinking_blocks: Vec::new(),
             continues_batch: false,
+            created_at: Some(chrono::Utc::now()),
+            sent_stamp: None,
         }
     }
 
@@ -429,6 +461,8 @@ impl Message {
             tool_result_id: None,
             thinking_blocks: Vec::new(),
             continues_batch: false,
+            created_at: Some(chrono::Utc::now()),
+            sent_stamp: None,
         }
     }
 
@@ -621,6 +655,38 @@ impl Default for ProviderRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── sent_stamp: the model must see WHEN a user turn was sent ─────────
+    #[test]
+    fn text_for_model_puts_the_stamp_on_its_own_line_before_the_content() {
+        let mut m = Message::new(MessageRole::User, "is it lunch?".to_string());
+        m.sent_stamp = Some("[sent Tue 2 Dec 2026, 7:42pm +11:00]".to_string());
+        assert_eq!(m.text_for_model(), "[sent Tue 2 Dec 2026, 7:42pm +11:00]\nis it lunch?");
+        assert_eq!(m.content, "is it lunch?", "content must stay the user's own words");
+    }
+
+    #[test]
+    fn text_for_model_is_the_bare_content_when_unstamped() {
+        let m = Message::new(MessageRole::User, "hi".to_string());
+        assert_eq!(m.text_for_model(), "hi");
+    }
+
+    #[test]
+    fn legacy_message_without_time_fields_still_loads() {
+        let m: Message = serde_json::from_str(r#"{"role":"user","content":"old"}"#).unwrap();
+        assert!(m.created_at.is_none());
+        assert!(m.sent_stamp.is_none());
+    }
+
+    #[test]
+    fn created_at_and_stamp_round_trip_through_session_json() {
+        let mut m = Message::new(MessageRole::User, "x".to_string());
+        m.sent_stamp = Some("[sent Tue 2 Dec 2026, 7:42pm +11:00]".to_string());
+        let back: Message = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back.sent_stamp, m.sent_stamp);
+        assert_eq!(back.created_at, m.created_at);
+        assert!(back.created_at.is_some(), "Message::new must record created_at");
+    }
 
     #[test]
     fn test_message_serialization_without_cache_control() {

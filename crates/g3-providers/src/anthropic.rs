@@ -621,7 +621,7 @@ impl AnthropicProvider {
                             });
                         }
                         content_blocks.push(AnthropicContent::Text {
-                            text: message.content.clone(),
+                            text: message.text_for_model().into_owned(),
                             cache_control: message
                                 .cache_control
                                 .as_ref()
@@ -1410,6 +1410,26 @@ struct AnthropicError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_turn_stamp_is_sent_to_the_model_but_tool_results_are_untouched() {
+        let provider =
+            AnthropicProvider::new("test-key".to_string(), None, None, None, None, None, None)
+                .unwrap();
+        let mut user = Message::new(MessageRole::User, "is it lunch?".to_string());
+        user.sent_stamp = Some("[sent Tue 2 Dec 2026, 7:42pm +11:00]".to_string());
+        let mut tool = Message::new(MessageRole::User, "Tool result: ok".to_string());
+        tool.tool_result_id = Some("toolu_1".to_string());
+        tool.sent_stamp = Some("[sent Tue 2 Dec 2026, 7:42pm +11:00]".to_string()); // even if mis-set, never on a tool result
+
+        let (_, out) = provider.convert_messages(&[user, tool]).unwrap();
+        match &out[0].content[0] {
+            AnthropicContent::Text { text, .. } => assert_eq!(text, "[sent Tue 2 Dec 2026, 7:42pm +11:00]\nis it lunch?"),
+            other => panic!("expected text, got {:?}", other),
+        }
+        let rendered = serde_json::to_string(&out).unwrap();
+        assert_eq!(rendered.matches("sent Tue").count(), 1, "stamp leaked into a tool result: {rendered}");
+    }
 
     #[test]
     fn test_message_conversion() {

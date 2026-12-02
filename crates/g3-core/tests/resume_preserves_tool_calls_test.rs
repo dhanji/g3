@@ -48,6 +48,8 @@ fn restore_message_from_json(msg: &serde_json::Value) -> Option<Message> {
                 tool_result_id: None,
                 thinking_blocks: Vec::new(),
                 continues_batch: false,
+                created_at: None,
+                sent_stamp: None,
             })
         }
     }

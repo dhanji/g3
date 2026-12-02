@@ -464,7 +464,7 @@ fn convert_messages(messages: &[Message]) -> Vec<serde_json::Value> {
         // Regular messages
         result.push(json!({
             "role": role,
-            "content": msg.content,
+            "content": msg.text_for_model(),
         }));
     }
     result
@@ -602,6 +602,14 @@ mod tests {
     //! groq…) shares this function.
     use super::*;
     use crate::MessageToolCall;
+
+    #[test]
+    fn user_turn_stamp_is_sent_to_the_model() {
+        let mut user = Message::new(MessageRole::User, "is it lunch?".to_string());
+        user.sent_stamp = Some("[sent Tue 2 Dec 2026, 7:42pm +11:00]".to_string());
+        let out = convert_messages(&[user]);
+        assert_eq!(out[0]["content"], "[sent Tue 2 Dec 2026, 7:42pm +11:00]\nis it lunch?");
+    }
 
     fn assistant_call(id: &str, name: &str, input: serde_json::Value, text: &str) -> Message {
         let mut m = Message::new(MessageRole::Assistant, text.to_string());

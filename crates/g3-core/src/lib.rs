@@ -11,6 +11,7 @@ pub mod pending_research;
 pub mod provider_config;
 pub mod provider_registration;
 pub mod retry;
+pub mod sent_stamp;
 pub mod session;
 pub mod session_continuation;
 pub mod stats;
@@ -1091,8 +1092,11 @@ impl<W: UiWriter> Agent<W> {
                  adjust course if it changes the task; otherwise acknowledge and carry on:\n\n{}",
                 input.text
             );
-            let message =
+            let mut message =
                 g3_providers::Message::new(g3_providers::MessageRole::User, content);
+            message.sent_stamp = Some(sent_stamp::stamp_for_new_turn(
+                &self.context_window.conversation_history,
+            ));
             self.context_window.add_message(message);
             // Console gets a one-line notice; the event stream gets the full
             // text so butler.app can render the real bubble.
@@ -1264,6 +1268,13 @@ impl<W: UiWriter> Agent<W> {
             user_message.images = std::mem::take(&mut self.pending_images);
         }
 
+        // Tell the model WHEN this was sent (and how long the chat sat idle).
+        // Computed before the add, so the gap is measured against the
+        // previous turn rather than this one. See `sent_stamp`.
+        user_message.sent_stamp = Some(sent_stamp::stamp_for_new_turn(
+            &self.context_window.conversation_history,
+        ));
+
         self.context_window.add_message(user_message);
 
         // Execute fast-discovery tool calls if provided (immediately after user message)
@@ -1434,6 +1445,13 @@ impl<W: UiWriter> Agent<W> {
 
     pub fn get_context_window(&self) -> &ContextWindow {
         &self.context_window
+    }
+
+    /// Mutable history access for integration tests (e.g. back-dating
+    /// `created_at` to simulate a next-day resume). Not for production paths.
+    #[doc(hidden)]
+    pub fn context_window_mut_for_test(&mut self) -> &mut ContextWindow {
+        &mut self.context_window
     }
 
     /// Get a reference to the UI writer.
@@ -2243,6 +2261,9 @@ Skip if nothing new. Be brief."#;
                                             tool_result_id: None,
                                             thinking_blocks: Vec::new(),
                                             continues_batch: false,
+                                            // legacy hand-parse: creation time unknown
+                                            created_at: None,
+                                            sent_stamp: None,
                                         }
                                     }
                                 };
@@ -2389,6 +2410,8 @@ Skip if nothing new. Be brief."#;
                 tool_result_id: None,
                 thinking_blocks: Vec::new(),
                 continues_batch: false,
+                created_at: Some(chrono::Utc::now()),
+                sent_stamp: None,
             });
         }
 
