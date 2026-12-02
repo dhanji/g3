@@ -190,7 +190,7 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Wall-clock stamp shown to the MODEL ahead of a user turn, e.g.
-    /// `[sent Tue 2 Dec 2026, 7:42pm +11:00 — 14h since the previous message]`.
+    /// `[sent Wed 2 Dec, 7:42pm — 14h since the previous message]`.
     ///
     /// Deliberately NOT folded into `content`: consumers (butler.app's
     /// transcript, its user-text boundary matching, session titles) read

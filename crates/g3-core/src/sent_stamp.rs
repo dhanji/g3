@@ -19,14 +19,15 @@ pub fn gap_note_threshold() -> Duration {
     Duration::hours(1)
 }
 
-/// `[sent Tue 2 Dec 2026, 7:42pm +11:00]`, plus
+/// `[sent Wed 2 Dec, 7:42pm]` (local time; year and offset dropped as
+/// noise — Dhanji, 2026-12-03), plus
 /// ` — 14h since the previous message` when the conversation sat idle for
 /// at least [`gap_note_threshold`].
 pub fn format_sent_stamp<Tz: TimeZone>(now: &DateTime<Tz>, previous: Option<DateTime<Utc>>) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    let when = now.format("%a %-d %b %Y, %-I:%M%P %:z");
+    let when = now.format("%a %-d %b, %-I:%M%P");
     let gap = previous
         .map(|p| now.with_timezone(&Utc) - p)
         .filter(|g| *g >= gap_note_threshold())
@@ -73,16 +74,16 @@ mod tests {
     }
 
     #[test]
-    fn stamp_names_weekday_date_time_and_offset() {
+    fn stamp_names_weekday_date_and_time_only() {
         let now = at(2026, 12, 2, 19, 42, sydney_summer());
-        assert_eq!(format_sent_stamp(&now, None), "[sent Wed 2 Dec 2026, 7:42pm +11:00]");
+        assert_eq!(format_sent_stamp(&now, None), "[sent Wed 2 Dec, 7:42pm]");
     }
 
     #[test]
-    fn morning_reads_am_and_winter_offset_is_honoured() {
+    fn morning_reads_am_in_local_time() {
         let winter = FixedOffset::east_opt(10 * 3600).unwrap();
         let now = at(2026, 7, 6, 9, 5, winter);
-        assert_eq!(format_sent_stamp(&now, None), "[sent Mon 6 Jul 2026, 9:05am +10:00]");
+        assert_eq!(format_sent_stamp(&now, None), "[sent Mon 6 Jul, 9:05am]");
     }
 
     #[test]
@@ -98,7 +99,7 @@ mod tests {
         let prev = (now - Duration::hours(14) - Duration::minutes(20)).with_timezone(&Utc);
         assert_eq!(
             format_sent_stamp(&now, Some(prev)),
-            "[sent Wed 2 Dec 2026, 7:42pm +11:00 — 14h since the previous message]"
+            "[sent Wed 2 Dec, 7:42pm — 14h since the previous message]"
         );
     }
 
