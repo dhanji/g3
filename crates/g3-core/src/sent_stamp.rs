@@ -19,8 +19,7 @@ pub fn gap_note_threshold() -> Duration {
     Duration::hours(1)
 }
 
-/// `[sent Wed 2 Dec, 7:42pm]` (local time; year and offset dropped as
-/// noise — Dhanji, 2026-12-03), plus
+/// `[sent Wed 2 Dec, 7:42pm]` (year and UTC offset omitted as noise), plus
 /// ` — 14h since the previous message` when the conversation sat idle for
 /// at least [`gap_note_threshold`].
 pub fn format_sent_stamp<Tz: TimeZone>(now: &DateTime<Tz>, previous: Option<DateTime<Utc>>) -> String
@@ -55,7 +54,8 @@ pub fn last_activity(history: &[Message]) -> Option<DateTime<Utc>> {
         .find_map(|m| m.created_at)
 }
 
-/// Stamp for a user turn being added now, in the machine's local zone.
+/// Stamp for a user turn being added now, in local time: `chrono::Local`
+/// honours `$TZ` when set, else the system zone. Nothing here assumes a zone.
 pub fn stamp_for_new_turn(history: &[Message]) -> String {
     format_sent_stamp(&Local::now(), last_activity(history))
 }
@@ -65,7 +65,7 @@ mod tests {
     use super::*;
     use chrono::FixedOffset;
 
-    fn sydney_summer() -> FixedOffset {
+    fn utc_plus_11() -> FixedOffset {
         FixedOffset::east_opt(11 * 3600).unwrap()
     }
 
@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn stamp_names_weekday_date_and_time_only() {
-        let now = at(2026, 12, 2, 19, 42, sydney_summer());
+        let now = at(2026, 12, 2, 19, 42, utc_plus_11());
         assert_eq!(format_sent_stamp(&now, None), "[sent Wed 2 Dec, 7:42pm]");
     }
 
@@ -88,14 +88,14 @@ mod tests {
 
     #[test]
     fn no_gap_note_inside_an_hour() {
-        let now = at(2026, 12, 2, 19, 42, sydney_summer());
+        let now = at(2026, 12, 2, 19, 42, utc_plus_11());
         let prev = (now - Duration::minutes(59)).with_timezone(&Utc);
         assert!(!format_sent_stamp(&now, Some(prev)).contains("since"));
     }
 
     #[test]
     fn overnight_gap_is_stated_in_hours() {
-        let now = at(2026, 12, 2, 19, 42, sydney_summer());
+        let now = at(2026, 12, 2, 19, 42, utc_plus_11());
         let prev = (now - Duration::hours(14) - Duration::minutes(20)).with_timezone(&Utc);
         assert_eq!(
             format_sent_stamp(&now, Some(prev)),
@@ -105,21 +105,21 @@ mod tests {
 
     #[test]
     fn exactly_one_hour_gets_a_note() {
-        let now = at(2026, 12, 2, 19, 42, sydney_summer());
+        let now = at(2026, 12, 2, 19, 42, utc_plus_11());
         let prev = (now - Duration::hours(1)).with_timezone(&Utc);
         assert!(format_sent_stamp(&now, Some(prev)).contains("1h since"));
     }
 
     #[test]
     fn long_gaps_are_stated_in_days() {
-        let now = at(2026, 12, 2, 19, 42, sydney_summer());
+        let now = at(2026, 12, 2, 19, 42, utc_plus_11());
         let prev = (now - Duration::days(3) - Duration::hours(2)).with_timezone(&Utc);
         assert!(format_sent_stamp(&now, Some(prev)).contains("— 3 days since"));
     }
 
     #[test]
     fn a_previous_time_in_the_future_never_produces_a_note() {
-        let now = at(2026, 12, 2, 19, 42, sydney_summer());
+        let now = at(2026, 12, 2, 19, 42, utc_plus_11());
         let prev = (now + Duration::hours(5)).with_timezone(&Utc);
         assert!(!format_sent_stamp(&now, Some(prev)).contains("since"));
     }

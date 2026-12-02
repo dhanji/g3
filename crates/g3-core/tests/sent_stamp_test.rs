@@ -1,7 +1,7 @@
 //! A user turn must carry a wall-clock stamp the MODEL sees, while `content`
 //! stays the user's own words (butler.app matches on it).
 //!
-//! Failure this guards (Dhanji, 2026-12-02): chats continued the next day
+//! Failure this guards (2026-12-02): chats continued the next day
 //! read as "still yesterday" — the only clock was the system prompt's
 //! session-start `{{today}}`, so butler offered lunch at dinner time.
 
