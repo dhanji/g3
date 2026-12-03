@@ -712,7 +712,8 @@ impl StreamingMarkdownFormatter {
     /// Emit a complete blockquote.
     fn emit_blockquote(&mut self) {
         let content = self.block_buffer.join("\n");
-        let formatted = format!("{}", self.skin.term_text(&content));
+        let width = termimad::terminal_size().0 as usize;
+        let formatted = render_guarded(&self.skin, &content, width);
         self.pending_output.push_back(formatted);
         self.block_buffer.clear();
     }
@@ -720,7 +721,8 @@ impl StreamingMarkdownFormatter {
     /// Emit a complete table.
     fn emit_table(&mut self) {
         let content = self.block_buffer.join("\n");
-        let formatted = format!("{}", self.skin.term_text(&content));
+        let width = termimad::terminal_size().0 as usize;
+        let formatted = render_table(&self.skin, &content, width);
         self.pending_output.push_back(formatted);
         self.block_buffer.clear();
     }
@@ -909,8 +911,120 @@ fn highlight_code(code: &str, lang: Option<&str>) -> String {
     output
 }
 
+/// Render a markdown table at `width` columns.
+///
+/// ⚠️ termimad 0.34 panics (tbl.rs:176) on a table too wide for `width` that
+/// has a ragged row with a wrapping cell — and a panic here kills g3 mid-turn,
+/// losing the whole turn (2026-12-03). So: pad every row to the widest row's
+/// cell count first (which avoids the bug), and if termimad still panics,
+/// print the raw markdown. A drawing bug must never cost a turn.
+pub(crate) fn render_table(skin: &MadSkin, content: &str, width: usize) -> String {
+    render_guarded(skin, &normalize_table(content), width)
+}
+
+/// termimad render that degrades to the raw markdown instead of panicking.
+fn render_guarded(skin: &MadSkin, content: &str, width: usize) -> String {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        format!("{}", termimad::FmtText::from(skin, content, Some(width)))
+    }))
+    .unwrap_or_else(|_| format!("{}\n", content))
+}
+
+/// Split a table line into its cells, honouring `\|` escapes and inline code.
+fn table_cells(line: &str) -> Vec<String> {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = if t.ends_with('|') && !t.ends_with("\\|") { &t[..t.len() - 1] } else { t };
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut in_code = false;
+    let mut chars = t.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                cur.push(c);
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+            }
+            '`' => {
+                in_code = !in_code;
+                cur.push(c);
+            }
+            '|' if !in_code => cells.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    cells.push(cur);
+    cells
+}
+
+/// Pad every `|` row of a table to the same number of cells.
+fn normalize_table(content: &str) -> String {
+    let rows: Vec<Option<Vec<String>>> = content
+        .lines()
+        .map(|l| if l.trim_start().starts_with('|') { Some(table_cells(l)) } else { None })
+        .collect();
+    let max = rows.iter().flatten().map(|c| c.len()).max().unwrap_or(0);
+    if rows.iter().flatten().all(|c| c.len() == max) {
+        return content.to_string();
+    }
+    content
+        .lines()
+        .zip(rows)
+        .map(|(line, cells)| match cells {
+            None => line.to_string(),
+            Some(mut cells) => {
+                let is_rule = cells.iter().all(|c| {
+                    let c = c.trim();
+                    !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':'))
+                });
+                let pad = if is_rule { "---" } else { " " };
+                while cells.len() < max {
+                    cells.push(pad.to_string());
+                }
+                format!("|{}|", cells.join("|"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
+    /// A table too wide for the terminal (termimad's "remove columns" path)
+    /// with a ragged row whose cell wraps panicked inside termimad
+    /// (tbl.rs:176, "index out of bounds") and killed g3 mid-turn. Under
+    /// butler.app there is no tty, so the width is termimad's default 50 and
+    /// 13+ columns is enough.
+    #[test]
+    fn test_wide_ragged_table_does_not_panic() {
+        let skin = MadSkin::default();
+        let header = format!("|{}", " h |".repeat(14));
+        let rule = format!("|{}", "---|".repeat(14));
+        let ragged = "| a very long cell that must wrap for sure here | b | c | d | e | f | g |";
+        let table = format!("{}\n{}\n{}\n| 1 | 2 |", header, rule, ragged);
+        // Padding alone must avoid the bug: rendered as a real (boxed) table,
+        // not the raw-markdown fallback.
+        let out = render_table(&skin, &table, 50);
+        assert!(out.contains('│') && out.contains("ver"), "not drawn as a table: {out:?}");
+        // And the backstop: the unpadded table through the guard degrades to
+        // raw markdown instead of unwinding out of g3.
+        let raw = render_guarded(&skin, &table, 50);
+        assert!(raw.contains("a very long cell"), "fallback must be the raw text: {raw:?}");
+    }
+
+    /// Ragged rows inside a table that DOES fit must still render every cell.
+    #[test]
+    fn test_ragged_table_keeps_cells() {
+        let skin = MadSkin::default();
+        let table = "| a | b | c |\n|---|---|---|\n| only |\n| x | y | z |";
+        let out = render_table(&skin, table, 80);
+        for cell in ["only", "x", "y", "z"] {
+            assert!(out.contains(cell), "missing {cell}: {out:?}");
+        }
+    }
+
     use super::*;
     
     fn make_formatter() -> StreamingMarkdownFormatter {
