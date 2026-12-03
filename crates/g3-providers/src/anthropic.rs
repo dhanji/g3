@@ -122,6 +122,9 @@ use crate::{
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+/// Beta that unlocks `thinking.block_binding` (see `binds_thinking_blocks`).
+const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
 /// The Messages endpoint, overridable via `ANTHROPIC_BASE_URL` for local
 /// observation.
 ///
@@ -481,8 +484,16 @@ impl AnthropicProvider {
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json");
 
+        // One comma-joined `anthropic-beta` header carrying every beta in play.
+        let mut betas: Vec<&str> = Vec::new();
         if self.enable_1m_context {
-            builder = builder.header("anthropic-beta", "context-1m-2025-08-07");
+            betas.push("context-1m-2025-08-07");
+        }
+        if binds_thinking_blocks(&self.model) {
+            betas.push(THINKING_BINDING_BETA);
+        }
+        if !betas.is_empty() {
+            builder = builder.header("anthropic-beta", betas.join(","));
         }
 
         if streaming {
@@ -838,7 +849,15 @@ impl AnthropicProvider {
         // We add 1024 as minimum buffer for actual response content
         tracing::debug!("create_request_body called: max_tokens={}, disable_thinking={}, thinking_budget_tokens={:?}", max_tokens, disable_thinking, self.thinking_budget_tokens);
 
-        let thinking = if disable_thinking {
+        let thinking = if binds_thinking_blocks(&self.model) {
+            // Fable: adaptive thinking is always on, so this changes nothing
+            // about HOW it thinks — it only tells the API to drop replayed
+            // blocks whose prefix no longer matches instead of 400ing the
+            // whole request. Sent even when `disable_thinking` is set: that
+            // flag is a no-op on adaptive models, and the history still
+            // carries signed blocks.
+            Some(ThinkingConfig::adaptive_dropping_stale_blocks())
+        } else if disable_thinking {
             tracing::debug!(
                 "Thinking mode explicitly disabled for this request (max_tokens={})",
                 max_tokens
@@ -1163,16 +1182,48 @@ impl LLMProvider for AnthropicProvider {
 struct ThinkingConfig {
     #[serde(rename = "type")]
     thinking_type: String,
-    budget_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    budget_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_binding: Option<BlockBinding>,
+}
+
+#[derive(Debug, Serialize)]
+struct BlockBinding {
+    prefix_mismatch_behavior: String,
 }
 
 impl ThinkingConfig {
     fn enabled(budget_tokens: u32) -> Self {
         Self {
             thinking_type: "enabled".to_string(),
-            budget_tokens,
+            budget_tokens: Some(budget_tokens),
+            block_binding: None,
         }
     }
+
+    /// `{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`
+    fn adaptive_dropping_stale_blocks() -> Self {
+        Self {
+            thinking_type: "adaptive".to_string(),
+            budget_tokens: None,
+            block_binding: Some(BlockBinding {
+                prefix_mismatch_behavior: "drop_block".to_string(),
+            }),
+        }
+    }
+}
+
+/// Does this model bind replayed thinking blocks to their exact request prefix?
+///
+/// Fable does (measured 2026-12-03): change the system prompt, the tools or ANY
+/// earlier message — or replay another model's blocks — and the request 400s
+/// "Invalid `signature` in `thinking` block… bound to a different conversation".
+/// butler's prefix changes every turn, so every Fable chat died on turn two.
+/// Opus/Sonnet tolerate it, and pre-5 models 400 on `thinking.type=adaptive`,
+/// so this is deliberately scoped to the Fable line.
+fn binds_thinking_blocks(model: &str) -> bool {
+    model.starts_with("claude-fable")
 }
 
 #[derive(Debug, Serialize)]
@@ -2548,5 +2599,73 @@ mod effort_thinking_batch_tests {
         assert!(with_tools[0].finished);
         assert_eq!(calls.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
         assert_eq!(calls[1].args, json!({"command":"ls"}));
+    }
+}
+
+/// 2026-12-04: Fable binds every thinking block to its exact request prefix
+/// (system prompt + tools + all earlier messages). butler's prefix changes
+/// between turns (the per-turn 360 header, memory edits, thinning, a model
+/// switch), so without `drop_block` every Fable chat 400s on its second turn:
+/// "Invalid `signature` in `thinking` block… bound to a different conversation".
+#[cfg(test)]
+mod thinking_block_binding_tests {
+    use super::*;
+
+    fn provider(model: &str, one_m: bool) -> AnthropicProvider {
+        AnthropicProvider::new("k".into(), Some(model.into()), Some(4000), None, None, Some(one_m), None).unwrap()
+    }
+
+    fn body(p: &AnthropicProvider, disable_thinking: bool) -> serde_json::Value {
+        let msgs = [Message::new(MessageRole::User, "hi".into())];
+        serde_json::to_value(p.create_request_body(&msgs, None, true, 4000, disable_thinking).unwrap()).unwrap()
+    }
+
+    fn betas(p: &AnthropicProvider) -> Vec<String> {
+        let req = p.create_request_builder(true).build().unwrap();
+        req.headers()
+            .get_all("anthropic-beta")
+            .iter()
+            .flat_map(|v| v.to_str().unwrap().split(',').map(|s| s.trim().to_string()).collect::<Vec<_>>())
+            .collect()
+    }
+
+    #[test]
+    fn fable_asks_the_api_to_drop_stale_thinking_blocks() {
+        let b = body(&provider("claude-fable-5-2", false), false);
+        assert_eq!(b["thinking"]["type"], "adaptive");
+        assert_eq!(b["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
+        assert!(b["thinking"].get("budget_tokens").is_none(), "adaptive takes no budget");
+    }
+
+    #[test]
+    fn fable_drops_stale_blocks_even_when_thinking_is_disabled() {
+        // disable_thinking (compaction) is a no-op on adaptive models — the
+        // history still carries signed blocks, so the binding must still go.
+        let b = body(&provider("claude-fable-5-2", false), true);
+        assert_eq!(b["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
+    }
+
+    #[test]
+    fn fable_sends_the_binding_beta_header() {
+        assert_eq!(betas(&provider("claude-fable-5-2", false)), vec![THINKING_BINDING_BETA]);
+    }
+
+    #[test]
+    fn fable_with_1m_sends_both_betas() {
+        let b = betas(&provider("claude-fable-5-2", true));
+        assert!(b.contains(&"context-1m-2025-08-07".to_string()), "{:?}", b);
+        assert!(b.contains(&THINKING_BINDING_BETA.to_string()), "{:?}", b);
+    }
+
+    #[test]
+    fn non_fable_models_are_untouched() {
+        // Opus tolerates foreign blocks, and older models (haiku-4-5) 400 on
+        // `thinking.type = adaptive` — so nothing changes for them.
+        for m in ["claude-opus-5-5", "claude-haiku-4-5-20251001"] {
+            let p = provider(m, false);
+            assert!(body(&p, false).get("thinking").is_none(), "{}", m);
+            assert!(betas(&p).is_empty(), "{}", m);
+        }
+        assert_eq!(betas(&provider("claude-opus-5-5", true)), vec!["context-1m-2025-08-07"]);
     }
 }
