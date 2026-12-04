@@ -87,11 +87,13 @@ impl GeminiProvider {
         max_tokens: Option<u32>,
         temperature: Option<f32>,
     ) -> Result<Self> {
+        let model = model.unwrap_or_else(|| "gemini-2.0-flash".to_string());
+        let max_tokens = max_tokens.or_else(|| output_token_limit(&model)).unwrap_or(16384);
         Ok(Self {
             client: Client::new(),
             api_key,
-            model: model.unwrap_or_else(|| "gemini-2.0-flash".to_string()),
-            max_tokens: max_tokens.unwrap_or(16384),
+            model,
+            max_tokens,
             temperature: temperature.unwrap_or(0.1),
             name,
         })
@@ -434,6 +436,24 @@ fn convert_usage(metadata: Option<&GeminiUsageMetadata>) -> Usage {
             cache_creation_tokens: 0,
             cache_read_tokens: 0,
         },
+    }
+}
+
+/// The model's own output-token limit, where we have MEASURED it.
+///
+/// Source: `GET /v1beta/models/<id>` → `outputTokenLimit`, read 2026-12-04.
+/// We ask for the model's maximum by default (Dhanji 2026-12-04): a thinking
+/// model's thoughts are understood to count against the cap, and under the
+/// old 16k cap Neon and Carbon returned empty, "finished" replies on their
+/// heaviest prompts (the stop reason was not logged then, so that cause is
+/// likely, not proven). `None` = not measured: the caller keeps its
+/// conservative default, because asking above a limit is a 400.
+/// Add a model by reading that endpoint, never from memory.
+pub fn output_token_limit(model: &str) -> Option<u32> {
+    match model.strip_prefix("models/").unwrap_or(model) {
+        "gemini-4-neon" => Some(65_536),
+        "gemini-4-carbon" => Some(32_768),
+        _ => None,
     }
 }
 
@@ -890,6 +910,22 @@ mod tests {
         let second = try_parse_json_from_buffer(&mut buffer);
         assert!(second.is_some());
         assert_eq!(second.unwrap(), r#"{"test": 2}"#);
+    }
+
+    #[test]
+    fn output_limit_is_per_model_and_unknown_is_none() {
+        assert_eq!(output_token_limit("gemini-4-neon"), Some(65_536));
+        assert_eq!(output_token_limit("models/gemini-4-carbon"), Some(32_768));
+        assert_eq!(output_token_limit("gemini-3-pro-preview"), None);
+        assert_eq!(output_token_limit(""), None);
+    }
+
+    #[test]
+    fn provider_asks_for_the_models_limit_unless_told_otherwise() {
+        let p = |m: &str, t| GeminiProvider::new("k".into(), Some(m.into()), t, None).unwrap().max_tokens;
+        assert_eq!(p("gemini-4-neon", None), 65_536);
+        assert_eq!(p("gemini-4-neon", Some(4096)), 4096);
+        assert_eq!(p("gemini-9-unobtainium", None), 16_384);
     }
 
     #[test]

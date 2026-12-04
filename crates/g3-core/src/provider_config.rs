@@ -42,6 +42,7 @@ pub fn get_max_tokens(config: &Config, provider_name: &str) -> Option<u32> {
     match provider_type {
         "anthropic" => config.providers.anthropic.get(config_name)?.max_tokens,
         "openai" => config.providers.openai.get(config_name)?.max_tokens,
+        "gemini" => config.providers.gemini.get(config_name)?.max_tokens,
         _ => None,
     }
 }
@@ -99,6 +100,14 @@ pub fn resolve_max_tokens(config: &Config, provider_name: &str) -> u32 {
     let provider_default = match provider_type {
         "anthropic" => 32000,   // Anthropic provider defaults to 32768, we use 32000
         "openai" => 32000,      // OpenAI models support large outputs
+        // Gemini: the model's own measured output limit (thoughts count
+        // against it), else the generic fallback for a model not measured.
+        "gemini" => {
+            let (_, config_name) = parse_provider_ref(provider_name);
+            config.providers.gemini.get(config_name)
+                .and_then(|c| g3_providers::gemini::output_token_limit(&c.model))
+                .unwrap_or(16000)
+        }
         _ => 16000,             // Generic fallback
     };
     let base = get_max_tokens(config, provider_name).unwrap_or(provider_default);
@@ -271,6 +280,54 @@ mod tests {
             },
         );
         config
+    }
+
+    // ── Gemini output tokens ───────────────────────────────────────────
+    //
+    // 2026-12-04: every Gemini request went out with the generic 16,000 cap,
+    // whatever the model or the config said (`get_max_tokens` had no gemini
+    // arm). A thinking model spends that on thoughts and returns an empty,
+    // "finished" reply: 4 of 39 audition runs died that way.
+
+    fn config_with_gemini(model: &str, max_tokens: Option<u32>) -> g3_config::Config {
+        let mut config = g3_config::Config::default();
+        config.providers.gemini.insert(
+            "default".to_string(),
+            g3_config::GeminiConfig {
+                api_key: "test".to_string(),
+                model: model.to_string(),
+                max_tokens,
+                temperature: None,
+            },
+        );
+        config
+    }
+
+    #[test]
+    fn gemini_defaults_to_the_models_own_output_limit() {
+        assert_eq!(resolve_max_tokens(&config_with_gemini("gemini-4-neon", None), "gemini.default"), 65536);
+        assert_eq!(resolve_max_tokens(&config_with_gemini("gemini-4-carbon", None), "gemini.default"), 32768);
+    }
+
+    /// A model we have no measured limit for keeps the old conservative
+    /// default: asking above a model's limit is a 400.
+    #[test]
+    fn gemini_unknown_model_keeps_the_conservative_default() {
+        assert_eq!(resolve_max_tokens(&config_with_gemini("gemini-9-unobtainium", None), "gemini.default"), 16000);
+    }
+
+    /// The config value used to be ignored for Gemini entirely.
+    #[test]
+    fn gemini_config_max_tokens_is_honoured() {
+        assert_eq!(resolve_max_tokens(&config_with_gemini("gemini-4-neon", Some(8192)), "gemini.default"), 8192);
+        assert_eq!(get_max_tokens(&config_with_gemini("gemini-4-neon", Some(8192)), "gemini.default"), Some(8192));
+    }
+
+    /// Anthropic and OpenAI defaults are untouched by the Gemini change.
+    #[test]
+    fn other_providers_defaults_unchanged() {
+        assert_eq!(resolve_max_tokens(&config_with_anthropic("default", None), "anthropic.default"), 32000);
+        assert_eq!(resolve_max_tokens(&g3_config::Config::default(), "openai.default"), 32000);
     }
 
     #[test]

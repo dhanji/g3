@@ -309,10 +309,13 @@ impl IterationState {
     pub fn record_chunk(&mut self, chunk: &g3_providers::CompletionChunk) {
         if self.chunks_received < 20 || chunk.finished {
             self.raw_chunks.push(format!(
-                "Chunk #{}: content={:?}, finished={}, tool_calls={:?}",
+                // stop_reason: an empty, finished chunk is undiagnosable without it
+                // (max_tokens spent on thinking vs a dropped tool call vs a filter).
+                "Chunk #{}: content={:?}, finished={}, stop_reason={:?}, tool_calls={:?}",
                 self.chunks_received + 1,
                 chunk.content,
                 chunk.finished,
+                chunk.stop_reason,
                 chunk.tool_calls
             ));
         } else if self.raw_chunks.len() == 20 {
