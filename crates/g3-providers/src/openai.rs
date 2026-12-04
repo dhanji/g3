@@ -25,11 +25,28 @@ pub struct OpenAIProvider {
     api_key: String,
     model: String,
     base_url: String,
+    /// Where requests actually GO. The configured base_url unless it is the official one and `OPENAI_BASE_URL` names
+    /// another (a local key proxy, so the agent never holds the key). Mirrors ANTHROPIC_/GEMINI_BASE_URL. The API
+    /// spoken (Responses vs chat completions) still follows the CONFIGURED base: a proxy to the official API is
+    /// the official API.
+    transport: String,
     max_tokens: Option<u32>,
     _temperature: Option<f32>,
     name: String,
     /// Responses API `reasoning.effort`; `None` = the API's default.
     effort: Option<String>,
+}
+
+/// The URL requests are sent to: an explicit config base_url always wins; on the official default, OPENAI_BASE_URL
+/// (trimmed, non-empty) redirects transport only.
+fn transport_url(configured: Option<&str>, env: Option<String>) -> String {
+    match configured {
+        Some(b) => b.trim_end_matches('/').to_string(),
+        None => match env.map(|v| v.trim().trim_end_matches('/').to_string()) {
+            Some(v) if !v.is_empty() => v,
+            _ => "https://api.openai.com/v1".to_string(),
+        },
+    }
 }
 
 impl OpenAIProvider {
@@ -43,7 +60,7 @@ impl OpenAIProvider {
     async fn post_responses(&self, body: &serde_json::Value) -> Result<reqwest::Response> {
         let response = self
             .client
-            .post(format!("{}/responses", self.base_url))
+            .post(format!("{}/responses", self.transport))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(body)
             .send()
@@ -119,6 +136,7 @@ impl OpenAIProvider {
             client: Client::new(),
             api_key,
             model: model.unwrap_or_else(|| "gpt-4o".to_string()),
+            transport: transport_url(base_url.as_deref(), std::env::var("OPENAI_BASE_URL").ok()),
             base_url: base_url.unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
             max_tokens,
             _temperature: temperature,
@@ -387,7 +405,7 @@ impl LLMProvider for OpenAIProvider {
 
         let response = self
             .client
-            .post(format!("{}/chat/completions", self.base_url))
+            .post(format!("{}/chat/completions", self.transport))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
@@ -463,7 +481,7 @@ impl LLMProvider for OpenAIProvider {
 
         let response = self
             .client
-            .post(format!("{}/chat/completions", self.base_url))
+            .post(format!("{}/chat/completions", self.transport))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
             .send()
@@ -858,5 +876,19 @@ mod tests {
         assert!(p(Some("https://api.openai.com/v1")).uses_responses_api());
         assert!(!p(Some("https://openrouter.ai/api/v1")).uses_responses_api());
         assert!(!p(Some("http://127.0.0.1:8080/v1")).uses_responses_api());
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::transport_url;
+
+    #[test]
+    fn openai_base_url_redirects_only_the_official_default() {
+        assert_eq!(transport_url(None, None), "https://api.openai.com/v1");
+        assert_eq!(transport_url(None, Some(" ".into())), "https://api.openai.com/v1");
+        assert_eq!(transport_url(None, Some("http://127.0.0.1:8788/v1/".into())), "http://127.0.0.1:8788/v1");
+        assert_eq!(transport_url(Some("https://openrouter.ai/api/v1"), Some("http://127.0.0.1:8788/v1".into())),
+                   "https://openrouter.ai/api/v1", "an explicit base_url is never redirected");
     }
 }
