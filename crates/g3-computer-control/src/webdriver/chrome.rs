@@ -166,9 +166,7 @@ impl ChromeDriver {
 
         // Set up Chrome options for headless mode
         let mut chrome_options = serde_json::Map::new();
-        chrome_options.insert(
-            "args".to_string(),
-            Value::Array(vec![
+        let mut args = vec![
                 // Use a unique temp directory to avoid conflicts with running Chrome instances
                 Value::String(format!("--user-data-dir=/tmp/g3-chrome-{}", std::process::id())),
                 Value::String("--headless=new".to_string()),
@@ -189,8 +187,11 @@ impl ChromeDriver {
                 Value::String("--no-first-run".to_string()),
                 Value::String("--no-default-browser-check".to_string()),
                 Value::String("--disable-popup-blocking".to_string()),
-            ]),
-        );
+            ];
+        if let Some(a) = proxy_arg(std::env::var("G3_CHROME_PROXY").ok()) {
+            args.push(Value::String(a));
+        }
+        chrome_options.insert("args".to_string(), Value::Array(args));
 
         // Exclude automation switches to hide webdriver detection
         chrome_options.insert(
@@ -424,5 +425,24 @@ impl WebDriverController for ChromeDriver {
     async fn quit(mut self) -> Result<()> {
         self.client.close().await?;
         Ok(())
+    }
+}
+
+/// `--proxy-server=<url>` when `G3_CHROME_PROXY` names one: a jailed agent's browser must reach the web
+/// through its egress proxy (collider's Kirk). Unset or blank = no proxy, exactly as before.
+fn proxy_arg(env: Option<String>) -> Option<String> {
+    env.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).map(|v| format!("--proxy-server={}", v))
+}
+
+#[cfg(test)]
+mod proxy_arg_tests {
+    use super::proxy_arg;
+
+    #[test]
+    fn proxy_only_when_g3_chrome_proxy_names_one() {
+        assert_eq!(proxy_arg(None), None);
+        assert_eq!(proxy_arg(Some(" ".into())), None);
+        assert_eq!(proxy_arg(Some("http://127.0.0.1:41234".into())).as_deref(),
+                   Some("--proxy-server=http://127.0.0.1:41234"));
     }
 }
