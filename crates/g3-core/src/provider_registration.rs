@@ -274,7 +274,8 @@ fn register_gemini_providers(
                 gemini_config.max_tokens,
                 gemini_config.temperature,
             )?
-            .with_thinking_level(gemini_config.thinking_level.clone());
+            .with_thinking_level(gemini_config.thinking_level.clone())
+            .with_include_thoughts(gemini_config.include_thoughts.unwrap_or(false));
             registry.register(gemini_provider);
         }
     }

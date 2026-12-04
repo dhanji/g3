@@ -306,6 +306,7 @@ mod tests {
                 max_tokens,
                 temperature: None,
                 thinking_level: None,
+                include_thoughts: None,
             },
         );
         config

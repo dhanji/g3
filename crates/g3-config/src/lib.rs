@@ -128,6 +128,11 @@ pub struct GeminiConfig {
     /// model's own default (gemini-4-neon: HIGH). Gemini 3+ only; thinking cannot be turned off there.
     #[serde(default)]
     pub thinking_level: Option<String>,
+    /// Ask Gemini for thought SUMMARIES (thinkingConfig.includeThoughts). They are never reply text: when the env var
+    /// G3_THOUGHTS_FILE names a file, each summary is appended there as a JSON line {ts, text}, for a UI that wants
+    /// to show the agent thinking (collider's Kirk panel). Billing is unchanged: thoughts are billed either way.
+    #[serde(default)]
+    pub include_thoughts: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

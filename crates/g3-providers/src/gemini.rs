@@ -69,10 +69,17 @@ pub struct GeminiProvider {
     temperature: f32,
     name: String,
     thinking_level: Option<String>,
+    include_thoughts: bool,
 }
 
 impl GeminiProvider {
     /// thinkingConfig.thinkingLevel for every request (None = the model's default). Gemini 3+.
+    /// thinkingConfig.includeThoughts: stream thought summaries (to G3_THOUGHTS_FILE, never as reply text).
+    pub fn with_include_thoughts(mut self, on: bool) -> Self {
+        self.include_thoughts = on;
+        self
+    }
+
     pub fn with_thinking_level(mut self, level: Option<String>) -> Self {
         self.thinking_level = level.map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty());
         self
@@ -104,6 +111,7 @@ impl GeminiProvider {
             temperature: temperature.unwrap_or(0.1),
             name,
             thinking_level: None,
+            include_thoughts: false,
         })
     }
 
@@ -214,7 +222,10 @@ struct GeminiGenerationConfig {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GeminiThinkingConfig {
-    thinking_level: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_thoughts: Option<bool>,
 }
 
 /// Gemini 3 and later fix their sampling (temperature 1.0 on Gemini 4) and IGNORE a custom temperature; 3.6+ answer
@@ -417,6 +428,30 @@ fn extract_thought_signatures(parts: &[GeminiPart], first_index: usize) -> Vec<s
         .collect()
 }
 
+/// The thought-summary text of one response chunk (parts flagged `thought`), "" if none.
+fn extract_thought_text(parts: &[GeminiPart]) -> String {
+    parts.iter().filter(|p| p.thought == Some(true)).filter_map(|p| p.text.as_deref()).collect::<Vec<_>>().join("")
+}
+
+/// Append a thought summary to G3_THOUGHTS_FILE (one JSON line {ts, text}); a no-op when the variable is unset.
+/// Best effort: a UI side channel must never fail a turn.
+fn record_thought(text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    if let Ok(path) = std::env::var("G3_THOUGHTS_FILE") {
+        if path.trim().is_empty() {
+            return;
+        }
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let line = serde_json::json!({"ts": ts, "text": text}).to_string() + "\n";
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
 /// Convert g3 tools to Gemini format
 fn convert_tools(tools: &[Tool]) -> Vec<GeminiTool> {
     let declarations: Vec<GeminiFunctionDeclaration> = tools
@@ -547,6 +582,7 @@ fn parse_streaming_chunk(data: &str) -> Option<(String, Option<Vec<ToolCall>>, O
     let content = candidate.content.as_ref()?;
     
     let text = extract_text_from_parts(&content.parts);
+    record_thought(&extract_thought_text(&content.parts));
     let tool_calls = extract_tool_calls_from_parts(&content.parts);
     let finish_reason = convert_finish_reason(candidate.finish_reason.as_deref());
     let signatures = extract_thought_signatures(&content.parts, 0);
@@ -734,7 +770,14 @@ impl GeminiProvider {
                 } else {
                     None
                 },
-                thinking_config: self.thinking_level.clone().map(|l| GeminiThinkingConfig { thinking_level: l }),
+                thinking_config: if self.thinking_level.is_some() || self.include_thoughts {
+                    Some(GeminiThinkingConfig {
+                        thinking_level: self.thinking_level.clone(),
+                        include_thoughts: if self.include_thoughts { Some(true) } else { None },
+                    })
+                } else {
+                    None
+                },
             },
         }
     }
@@ -1147,6 +1190,26 @@ mod tests {
         let p = p.with_thinking_level(Some("Medium".into()));
         let body = serde_json::to_value(p.build_request(&req)).unwrap();
         assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "medium");
+    }
+
+    #[test]
+    fn thought_summaries_go_to_the_thoughts_file_never_the_reply() {
+        let d = std::env::temp_dir().join(format!("g3-thoughts-{}", std::process::id()));
+        let f = d.with_extension("ndjson");
+        std::env::set_var("G3_THOUGHTS_FILE", &f);
+        let chunk = r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"Checking the ledger","thought":true},{"text":"Done."}]}}]}"#;
+        let (text, _, _, _, _) = parse_streaming_chunk(chunk).unwrap();
+        std::env::remove_var("G3_THOUGHTS_FILE");
+        assert_eq!(text, "Done.");
+        let got = std::fs::read_to_string(&f).unwrap_or_default();
+        let _ = std::fs::remove_file(&f);
+        assert!(got.contains("Checking the ledger"), "{got}");
+        let p = GeminiProvider::new("k".into(), Some("gemini-4-neon".into()), None, None).unwrap().with_include_thoughts(true);
+        let req = CompletionRequest { messages: vec![Message::new(MessageRole::User, "x".into())], max_tokens: None,
+                                      temperature: None, stream: true, tools: None, disable_thinking: false };
+        let body = serde_json::to_value(p.build_request(&req)).unwrap();
+        assert_eq!(body["generationConfig"]["thinkingConfig"]["includeThoughts"], true);
+        assert!(body["generationConfig"]["thinkingConfig"].get("thinkingLevel").is_none());
     }
 
     #[test]
