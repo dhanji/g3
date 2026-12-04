@@ -1,0 +1,135 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","status":"in_progress","model":"gpt-6.2-astra","incomplete_details":null,"error":null,"output":[],"usage":null,"max_output_tokens":40,"reasoning":{"effort":"low","context":"all_turns","summary":null,"mode":"standard"},"store":false}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","object":"response","status":"in_progress","model":"gpt-6.2-astra","incomplete_details":null,"error":null,"output":[],"usage":null,"max_output_tokens":40,"reasoning":{"effort":"low","context":"all_turns","summary":null,"mode":"standard"},"store":false}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[],"phase":"final_answer"}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":3,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[],"logprobs":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"Before","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":5,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" the","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":6,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" rain","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":7,"item_id":"msg_1","output_index":0,"content_index":0,"delta":",","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":8,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" the","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":9,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" road","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":10,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" was","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":11,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" chalk","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":12,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" and","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":13,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" glare","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":14,"item_id":"msg_1","output_index":0,"content_index":0,"delta":".\n","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":15,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"A","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":16,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" spar","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":17,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"row","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":18,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" tried","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":19,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" the","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":20,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" dust","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":21,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" beneath","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":22,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" the","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":23,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" hedge","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":24,"item_id":"msg_1","output_index":0,"content_index":0,"delta":",\n","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":25,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"then","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":26,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" sat","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":27,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" with","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":28,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" open","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":29,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" be","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":30,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"ak","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":31,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" upon","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":32,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" the","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":33,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" wire","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":34,"item_id":"msg_1","output_index":0,"content_index":0,"delta":".\n","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":35,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"My","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":36,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" father","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":37,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" turned","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":38,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" his","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":39,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" coffee","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":40,"item_id":"msg_1","output_index":0,"content_index":0,"delta":" cup","logprobs":[]}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":41,"item_id":"msg_1","output_index":0,"content_index":0,"text":"Before the rain, the road was chalk and glare.\nA sparrow tried the dust beneath the hedge,\nthen sat with open beak upon the wire.\nMy father turned his coffee cup","logprobs":[]}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":42,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Before the rain, the road was chalk and glare.\nA sparrow tried the dust beneath the hedge,\nthen sat with open beak upon the wire.\nMy father turned his coffee cup","annotations":[],"logprobs":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":43,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"incomplete","content":[{"type":"output_text","text":"Before the rain, the road was chalk and glare.\nA sparrow tried the dust beneath the hedge,\nthen sat with open beak upon the wire.\nMy father turned his coffee cup","annotations":[],"logprobs":[]}],"phase":"final_answer"}}
+
+event: response.incomplete
+data: {"type":"response.incomplete","sequence_number":44,"response":{"id":"resp_1","object":"response","status":"incomplete","model":"gpt-6.2-astra","incomplete_details":{"reason":"max_output_tokens"},"error":null,"output":[{"type":"message","id":"msg_1","role":"assistant","status":"incomplete","content":[{"type":"output_text","text":"Before the rain, the road was chalk and glare.\nA sparrow tried the dust beneath the hedge,\nthen sat with open beak upon the wire.\nMy father turned his coffee cup","annotations":[],"logprobs":[]}],"phase":"final_answer"}],"usage":{"input_tokens":59,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":0}},"output_tokens":40,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":99},"max_output_tokens":40,"reasoning":{"effort":"low","context":"all_turns","summary":null,"mode":"standard"},"store":false}}
+

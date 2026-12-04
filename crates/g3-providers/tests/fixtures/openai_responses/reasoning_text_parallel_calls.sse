@@ -1,0 +1,93 @@
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","status":"in_progress","model":"gpt-6.2-astra","incomplete_details":null,"error":null,"output":[],"usage":null,"max_output_tokens":null,"reasoning":{"effort":"high","context":"all_turns","summary":null,"mode":"standard"},"store":false}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","object":"response","status":"in_progress","model":"gpt-6.2-astra","incomplete_details":null,"error":null,"output":[],"usage":null,"max_output_tokens":null,"reasoning":{"effort":"high","context":"all_turns","summary":null,"mode":"standard"},"store":false}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[],"content":[],"encrypted_content":"ENC1"}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":3,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[],"content":[],"encrypted_content":"ENC2"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":4,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[],"phase":"commentary"}}
+
+event: response.content_part.added
+data: {"type":"response.content_part.added","sequence_number":5,"item_id":"msg_1","output_index":1,"content_index":0,"part":{"type":"output_text","text":"","annotations":[],"logprobs":[]}}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":6,"item_id":"msg_1","output_index":1,"content_index":0,"delta":"I","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":7,"item_id":"msg_1","output_index":1,"content_index":0,"delta":"’ll","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":8,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" compare","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":9,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" their","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":10,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" line","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":11,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" counts","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":12,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" to","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":13,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" see","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":14,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" which","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":15,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" file","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":16,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" is","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":17,"item_id":"msg_1","output_index":1,"content_index":0,"delta":" longer","logprobs":[]}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":18,"item_id":"msg_1","output_index":1,"content_index":0,"delta":".","logprobs":[]}
+
+event: response.output_text.done
+data: {"type":"response.output_text.done","sequence_number":19,"item_id":"msg_1","output_index":1,"content_index":0,"text":"I’ll compare their line counts to see which file is longer.","logprobs":[]}
+
+event: response.content_part.done
+data: {"type":"response.content_part.done","sequence_number":20,"item_id":"msg_1","output_index":1,"content_index":0,"part":{"type":"output_text","text":"I’ll compare their line counts to see which file is longer.","annotations":[],"logprobs":[]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":21,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"I’ll compare their line counts to see which file is longer.","annotations":[],"logprobs":[]}],"phase":"commentary"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":22,"output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_file","arguments":"","status":"in_progress"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":23,"item_id":"fc_1","output_index":2,"delta":"{\"file_path\": \"/etc/hosts\"}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":24,"item_id":"fc_1","output_index":2,"arguments":"{\"file_path\": \"/etc/hosts\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":25,"output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_file","arguments":"{\"file_path\": \"/etc/hosts\"}","status":"completed"}}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","sequence_number":26,"output_index":3,"item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"read_file","arguments":"","status":"in_progress"}}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","sequence_number":27,"item_id":"fc_2","output_index":3,"delta":"{\"file_path\": \"/etc/shells\"}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","sequence_number":28,"item_id":"fc_2","output_index":3,"arguments":"{\"file_path\": \"/etc/shells\"}"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","sequence_number":29,"output_index":3,"item":{"type":"function_call","id":"fc_2","call_id":"call_2","name":"read_file","arguments":"{\"file_path\": \"/etc/shells\"}","status":"completed"}}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":30,"response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-6.2-astra","incomplete_details":null,"error":null,"output":[{"type":"reasoning","id":"rs_1","summary":[],"content":[],"encrypted_content":"ENC2"},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"I’ll compare their line counts to see which file is longer.","annotations":[],"logprobs":[]}],"phase":"commentary"},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_file","arguments":"{\"file_path\": \"/etc/hosts\"}","status":"completed"},{"type":"function_call","id":"fc_2","call_id":"call_2","name":"read_file","arguments":"{\"file_path\": \"/etc/shells\"}","status":"completed"}],"usage":{"input_tokens":94,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":0}},"output_tokens":94,"output_tokens_details":{"reasoning_tokens":15},"total_tokens":188},"max_output_tokens":null,"reasoning":{"effort":"high","context":"all_turns","summary":null,"mode":"standard"},"store":false}}
+

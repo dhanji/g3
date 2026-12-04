@@ -15,6 +15,10 @@ use crate::{
     streaming::{make_text_chunk, make_final_chunk},
 };
 
+/// The Responses API path (official endpoint only); see that module's doc.
+#[path = "openai_responses.rs"]
+mod responses;
+
 #[derive(Clone)]
 pub struct OpenAIProvider {
     client: Client,
@@ -27,6 +31,63 @@ pub struct OpenAIProvider {
 }
 
 impl OpenAIProvider {
+    /// `/v1/responses` for the official API, `/chat/completions` for any
+    /// custom `base_url` (OpenAI-compatible servers do not implement
+    /// `/responses`). No config knob: the endpoint decides.
+    fn uses_responses_api(&self) -> bool {
+        responses::is_official_base_url(&self.base_url)
+    }
+
+    async fn post_responses(&self, body: &serde_json::Value) -> Result<reqwest::Response> {
+        let response = self
+            .client
+            .post(format!("{}/responses", self.base_url))
+            .header("Authorization", format!("Bearer {}", self.api_key))
+            .json(body)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "Unknown error".to_string());
+            return Err(anyhow::anyhow!("OpenAI API error {}: {}", status, error_text));
+        }
+        Ok(response)
+    }
+
+    async fn complete_responses(&self, request: CompletionRequest) -> Result<CompletionResponse> {
+        let body = responses::build_body(
+            &self.model,
+            &request.messages,
+            request.tools.as_deref(),
+            false,
+            request.max_tokens.or(self.max_tokens),
+        );
+        let response: serde_json::Value = self.post_responses(&body).await?.json().await?;
+        Ok(CompletionResponse {
+            content: responses::response_text(&response),
+            usage: responses::convert_usage(&response["usage"]),
+            model: self.model.clone(),
+        })
+    }
+
+    async fn stream_responses(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        let body = responses::build_body(
+            &self.model,
+            &request.messages,
+            request.tools.as_deref(),
+            true,
+            request.max_tokens.or(self.max_tokens),
+        );
+        debug!("Sending streaming request to OpenAI Responses API: model={}", self.model);
+        let response = self.post_responses(&body).await?;
+        let (tx, rx) = mpsc::channel(100);
+        tokio::spawn(responses::process_stream(response.bytes_stream(), tx));
+        Ok(ReceiverStream::new(rx))
+    }
+
     pub fn new(
         api_key: String,
         model: Option<String>,
@@ -266,6 +327,9 @@ impl OpenAIProvider {
 #[async_trait]
 impl LLMProvider for OpenAIProvider {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionResponse> {
+        if self.uses_responses_api() {
+            return self.complete_responses(request).await;
+        }
         debug!(
             "Processing OpenAI completion request with {} messages",
             request.messages.len()
@@ -336,6 +400,9 @@ impl LLMProvider for OpenAIProvider {
     }
 
     async fn stream(&self, request: CompletionRequest) -> Result<CompletionStream> {
+        if self.uses_responses_api() {
+            return self.stream_responses(request).await;
+        }
         debug!(
             "Processing OpenAI streaming request with {} messages",
             request.messages.len()
@@ -675,5 +742,19 @@ mod tests {
                 {"role": "assistant", "content": "hello"},
             ])
         );
+    }
+
+    /// The path rule, on the provider as registered: official API (the
+    /// default base_url) → Responses; any custom base_url (every
+    /// `openai_compatible` provider) → /chat/completions, unchanged.
+    #[test]
+    fn only_the_official_api_takes_the_responses_path() {
+        let p = |base: Option<&str>| {
+            OpenAIProvider::new("k".into(), Some("gpt-6.2-astra".into()), base.map(String::from), None, None).unwrap()
+        };
+        assert!(p(None).uses_responses_api(), "default base_url must use /v1/responses");
+        assert!(p(Some("https://api.openai.com/v1")).uses_responses_api());
+        assert!(!p(Some("https://openrouter.ai/api/v1")).uses_responses_api());
+        assert!(!p(Some("http://127.0.0.1:8080/v1")).uses_responses_api());
     }
 }
