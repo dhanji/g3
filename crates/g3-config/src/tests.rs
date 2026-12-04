@@ -4,6 +4,18 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    /// `[providers.openai.X].effort` is optional (configs without it still
+    /// load) and parses when present. Validation happens at provider
+    /// registration (g3-core), where the value meets the API's list.
+    #[test]
+    fn openai_effort_is_optional_and_parses() {
+        let without: crate::OpenAIConfig = toml::from_str("api_key = \"k\"\nmodel = \"m\"\n").unwrap();
+        assert_eq!(without.effort, None);
+        let with: crate::OpenAIConfig =
+            toml::from_str("api_key = \"k\"\nmodel = \"m\"\neffort = \"high\"\n").unwrap();
+        assert_eq!(with.effort.as_deref(), Some("high"));
+    }
+
     fn test_config_footer() -> &'static str {
         r#"
 [computer_control]

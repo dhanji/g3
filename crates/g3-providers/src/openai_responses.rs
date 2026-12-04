@@ -54,6 +54,11 @@ pub(crate) const REASONING_BLOCK: &str = "openai_reasoning";
 
 /// Official endpoint ⇒ Responses API. Anything else is an OpenAI-COMPATIBLE
 /// server and keeps `/chat/completions`.
+/// `reasoning.effort` values the API accepts, read from its own 400 on
+/// 2026-12-04 ("Supported values are: 'none', 'minimal', 'low', 'medium',
+/// 'high', 'xhigh', and 'max'"). gpt-6.2-astra accepts low..max only.
+pub(crate) const VALID_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 pub(crate) fn is_official_base_url(base_url: &str) -> bool {
     base_url.trim_end_matches('/') == "https://api.openai.com/v1"
 }
@@ -64,6 +69,7 @@ pub(crate) fn build_body(
     tools: Option<&[Tool]>,
     stream: bool,
     max_output_tokens: Option<u32>,
+    effort: Option<&str>,
 ) -> Value {
     let mut body = json!({
         "model": model,
@@ -74,6 +80,9 @@ pub(crate) fn build_body(
     });
     if let Some(n) = max_output_tokens {
         body["max_output_tokens"] = json!(n);
+    }
+    if let Some(e) = effort {
+        body["reasoning"] = json!({"effort": e});
     }
     if let Some(tools) = tools.filter(|t| !t.is_empty()) {
         body["tools"] = Value::Array(tools.iter().map(convert_tool).collect());
@@ -274,6 +283,16 @@ impl ResponsesStream {
     pub(crate) fn on_event(&mut self, ev: &Value) -> Result<Vec<CompletionChunk>> {
         let kind = ev["type"].as_str().unwrap_or("");
         match kind {
+            // The API's own echo of what it RECEIVED: the witness that the
+            // configured effort (and no cap, unless configured) reached the wire.
+            "response.created" => {
+                let r = &ev["response"];
+                debug!(
+                    "OpenAI response.created: model={} reasoning.effort={} max_output_tokens={}",
+                    r["model"], r["reasoning"]["effort"], r["max_output_tokens"]
+                );
+                Ok(vec![])
+            }
             "response.output_text.delta" => {
                 let delta = ev["delta"].as_str().unwrap_or("");
                 Ok(if delta.is_empty() { vec![] } else { vec![make_text_chunk(delta.to_string())] })
@@ -689,7 +708,7 @@ mod tests {
     #[test]
     fn the_request_is_stateless_and_asks_for_encrypted_reasoning() {
         let tools = vec![Tool { name: "shell".into(), description: "d".into(), input_schema: json!({"type": "object"}) }];
-        let body = build_body("gpt-6.2-astra", &[Message::new(MessageRole::User, "hi".into())], Some(&tools), true, Some(32000));
+        let body = build_body("gpt-6.2-astra", &[Message::new(MessageRole::User, "hi".into())], Some(&tools), true, Some(32000), None);
         assert_eq!(body["store"], false, "store:true would make replay depend on server state");
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
         assert_eq!(body["max_output_tokens"], 32000);

@@ -373,10 +373,29 @@ mod tests {
         assert_eq!(get_max_tokens(&config_with_gemini("gemini-4-neon", None), "gemini.default"), None);
     }
 
-    /// OpenAI is untouched: no OpenAI model's limit has been measured yet.
+    fn openai_model(max_tokens: Option<u32>) -> g3_config::Config {
+        let mut config = g3_config::Config::default();
+        config.providers.openai.insert("default".to_string(), g3_config::OpenAIConfig {
+            api_key: "k".into(), model: "gpt-6.2-astra".into(), base_url: None,
+            max_tokens, temperature: None, effort: None,
+        });
+        config
+    }
+
+    /// OpenAI states no output limit (the Responses API accepts and echoes
+    /// 10,000,000), so on the Responses path the PROVIDER sends no cap unless
+    /// config sets one (`OpenAIProvider::responses_output_cap`). Core still
+    /// needs a NUMBER for its own arithmetic — the pre-flight fit check that
+    /// thins context, the summary cap — so `resolve_max_tokens` keeps 32,000
+    /// as that budgeting figure. It is never sent unless configured.
     #[test]
-    fn openai_default_unchanged() {
+    fn openai_resolves_a_budgeting_number_but_configures_no_cap() {
         assert_eq!(resolve_max_tokens(&g3_config::Config::default(), "openai.default"), 32000);
+        assert_eq!(resolve_max_tokens(&openai_model(None), "openai.default"), 32000);
+        assert_eq!(get_max_tokens(&openai_model(None), "openai.default"), None,
+            "nothing configured must stay None: lib.rs borrows it as the WINDOW fallback");
+        assert_eq!(resolve_max_tokens(&openai_model(Some(8192)), "openai.default"), 8192);
+        assert_eq!(get_max_tokens(&openai_model(Some(8192)), "openai.default"), Some(8192));
     }
 
     #[test]

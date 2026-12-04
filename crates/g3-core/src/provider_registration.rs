@@ -138,7 +138,8 @@ fn register_fallback_provider(config: &Config, registry: &mut ProviderRegistry) 
                 base.base_url.clone(),
                 base.max_tokens,
                 base.temperature,
-            )?;
+            )?
+            .with_effort(base.effort.clone())?;
             registry.register_fallback(provider);
         }
         "gemini" => {
@@ -203,7 +204,8 @@ fn register_openai_providers(
                 openai_config.base_url.clone(),
                 openai_config.max_tokens,
                 openai_config.temperature,
-            )?;
+            )?
+            .with_effort(openai_config.effort.clone())?;
             registry.register(openai_provider);
         }
     }
@@ -498,6 +500,44 @@ mod fallback_registration_tests {
         assert!(!registry.has_fallback());
     }
 
+    fn openai_config(effort: Option<&str>) -> Config {
+        let mut config = Config::default();
+        config.providers.default_provider = "openai.default".to_string();
+        config.providers.openai.insert("default".to_string(), OpenAIConfig {
+            api_key: "sk-test".to_string(), model: "gpt-6.2-astra".to_string(), base_url: None,
+            max_tokens: None, temperature: None, effort: effort.map(String::from),
+        });
+        config
+    }
+
+    /// `[providers.openai.X].effort` is validated at registration (startup):
+    /// a typo refuses the provider with a message naming the value, rather
+    /// than silently running at the API default.
+    #[test]
+    fn openai_effort_typo_refuses_registration() {
+        let mut registry = ProviderRegistry::new();
+        let err = register_openai_providers(&openai_config(Some("hgih")), &["openai.default".to_string()], &mut registry)
+            .err().expect("an invalid effort must not register");
+        assert!(err.to_string().contains("hgih"), "{}", err);
+        let mut registry = ProviderRegistry::new();
+        register_openai_providers(&openai_config(Some("high")), &["openai.default".to_string()], &mut registry).unwrap();
+        register_openai_providers(&openai_config(None), &["openai.default".to_string()], &mut ProviderRegistry::new()).unwrap();
+    }
+
+    /// The overload fallback inherits `effort` too (same validation), so an
+    /// Astra turn that falls back still runs at the configured effort.
+    #[test]
+    fn openai_fallback_carries_the_effort() {
+        let mut config = openai_config(Some("hgih"));
+        config.providers.fallback_model = Some("gpt-5.4".to_string());
+        let err = register_fallback_provider(&config, &mut ProviderRegistry::new())
+            .err().expect("the fallback must validate (and so carry) effort");
+        assert!(err.to_string().contains("hgih"), "{}", err);
+        let mut config = openai_config(Some("high"));
+        config.providers.fallback_model = Some("gpt-5.4".to_string());
+        register_fallback_provider(&config, &mut ProviderRegistry::new()).unwrap();
+    }
+
     /// A non-anthropic provider type also works (openai here), proving the
     /// feature is not hardcoded to one vendor.
     #[test]
@@ -512,6 +552,7 @@ mod fallback_registration_tests {
                 base_url: Some("https://api.openai.com/v1".to_string()),
                 max_tokens: Some(30000),
                 temperature: Some(0.2),
+                effort: None,
             },
         );
         config.providers.fallback_model = Some("gpt-5-mini".to_string());

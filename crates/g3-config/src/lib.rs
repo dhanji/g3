@@ -93,6 +93,12 @@ pub struct OpenAIConfig {
     pub base_url: Option<String>,
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
+    /// Reasoning effort for the Responses API (`reasoning.effort`), official
+    /// endpoint only: none | minimal | low | medium | high | xhigh | max (the
+    /// API's own list; a model may accept fewer and says so in a 400). Unset =
+    /// the API's default. An unknown value refuses the provider at startup.
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

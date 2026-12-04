@@ -28,6 +28,8 @@ pub struct OpenAIProvider {
     max_tokens: Option<u32>,
     _temperature: Option<f32>,
     name: String,
+    /// Responses API `reasoning.effort`; `None` = the API's default.
+    effort: Option<String>,
 }
 
 impl OpenAIProvider {
@@ -57,14 +59,20 @@ impl OpenAIProvider {
         Ok(response)
     }
 
-    async fn complete_responses(&self, request: CompletionRequest) -> Result<CompletionResponse> {
-        let body = responses::build_body(
+    /// The exact JSON sent to `/v1/responses` (both calls go through here).
+    fn responses_body(&self, request: &CompletionRequest, stream: bool) -> serde_json::Value {
+        responses::build_body(
             &self.model,
             &request.messages,
             request.tools.as_deref(),
-            false,
-            request.max_tokens.or(self.max_tokens),
-        );
+            stream,
+            self.responses_output_cap(request.max_tokens),
+            self.effort.as_deref(),
+        )
+    }
+
+    async fn complete_responses(&self, request: CompletionRequest) -> Result<CompletionResponse> {
+        let body = self.responses_body(&request, false);
         let response: serde_json::Value = self.post_responses(&body).await?.json().await?;
         Ok(CompletionResponse {
             content: responses::response_text(&response),
@@ -74,13 +82,7 @@ impl OpenAIProvider {
     }
 
     async fn stream_responses(&self, request: CompletionRequest) -> Result<CompletionStream> {
-        let body = responses::build_body(
-            &self.model,
-            &request.messages,
-            request.tools.as_deref(),
-            true,
-            request.max_tokens.or(self.max_tokens),
-        );
+        let body = self.responses_body(&request, true);
         debug!("Sending streaming request to OpenAI Responses API: model={}", self.model);
         let response = self.post_responses(&body).await?;
         let (tx, rx) = mpsc::channel(100);
@@ -121,7 +123,45 @@ impl OpenAIProvider {
             max_tokens,
             _temperature: temperature,
             name,
+            effort: None,
         })
+    }
+
+    /// Set the reasoning effort (`[providers.openai.X].effort`). An unknown
+    /// value is REFUSED (the provider fails to register, so g3 says why at
+    /// startup) rather than dropped: a typo would otherwise silently run the
+    /// model at the API default — an unfair audition nobody notices. The list
+    /// is the API's own, read from its 400 on 2026-12-04; a value the API
+    /// knows but the model does not (Astra: none, minimal) is the API's 400,
+    /// passed through verbatim. Ignored, with a warning, on a custom base_url:
+    /// `/chat/completions` stays exactly as it was.
+    pub fn with_effort(mut self, effort: Option<String>) -> Result<Self> {
+        if let Some(e) = &effort {
+            if !responses::VALID_EFFORTS.contains(&e.as_str()) {
+                anyhow::bail!(
+                    "Invalid effort '{}' for provider '{}' (expected one of {:?})",
+                    e, self.name, responses::VALID_EFFORTS
+                );
+            }
+            if !self.uses_responses_api() {
+                tracing::warn!(
+                    "effort '{}' ignored for provider '{}': custom base_url uses /chat/completions",
+                    e, self.name
+                );
+            }
+        }
+        self.effort = effort;
+        Ok(self)
+    }
+
+    /// The output cap to SEND on the Responses path: none unless the config
+    /// set `max_tokens` (Dhanji 2026-12-04: ask for the model's own maximum;
+    /// OpenAI states no limit — 10,000,000 is accepted and echoed — and the
+    /// field is optional). Core still computes a number for its own context
+    /// arithmetic and puts it in the request; without a configured cap it is
+    /// not sent. With one, the request's value wins (core may shrink it to fit).
+    fn responses_output_cap(&self, requested: Option<u32>) -> Option<u32> {
+        self.max_tokens.map(|configured| requested.unwrap_or(configured))
     }
 
     fn create_request_body(
@@ -742,6 +782,68 @@ mod tests {
                 {"role": "assistant", "content": "hello"},
             ])
         );
+    }
+
+    fn astra(max_tokens: Option<u32>) -> OpenAIProvider {
+        OpenAIProvider::new("k".into(), Some("gpt-6.2-astra".into()), None, max_tokens, None).unwrap()
+    }
+
+    fn request(max_tokens: Option<u32>) -> CompletionRequest {
+        CompletionRequest {
+            messages: vec![Message::new(MessageRole::User, "hi".into())],
+            max_tokens,
+            temperature: Some(0.1),
+            stream: true,
+            tools: None,
+            disable_thinking: false,
+        }
+    }
+
+    #[test]
+    fn unset_effort_sends_no_reasoning_field() {
+        let body = astra(None).responses_body(&request(Some(32000)), true);
+        assert!(body.get("reasoning").is_none(), "unset effort must leave the API default: {}", body);
+    }
+
+    #[test]
+    fn configured_effort_reaches_the_wire() {
+        let p = astra(None).with_effort(Some("high".into())).unwrap();
+        assert_eq!(p.responses_body(&request(Some(32000)), true)["reasoning"], json!({"effort": "high"}));
+        assert_eq!(p.responses_body(&request(None), false)["reasoning"]["effort"], "high", "complete() too");
+    }
+
+    #[test]
+    fn an_unknown_effort_is_refused_not_dropped() {
+        let err = astra(None).with_effort(Some("hihg".into())).err().expect("typo must be refused");
+        assert!(err.to_string().contains("Invalid effort 'hihg'"), "{}", err);
+        // The API's own list, so a value only SOME models reject reaches the
+        // API and comes back as its 400 (Astra refuses 'none').
+        assert!(astra(None).with_effort(Some("none".into())).is_ok());
+    }
+
+    /// Dhanji 2026-12-04: ask for the model's own maximum. Core always puts a
+    /// number in the request (32,000, its budgeting figure); the Responses
+    /// path must not send it unless config set max_tokens.
+    #[test]
+    fn responses_sends_no_output_cap_unless_configured() {
+        let body = astra(None).responses_body(&request(Some(32000)), true);
+        assert!(body.get("max_output_tokens").is_none(), "unconfigured cap leaked to the wire: {}", body);
+        assert_eq!(astra(Some(8000)).responses_body(&request(Some(8000)), true)["max_output_tokens"], 8000);
+        // Configured: core's shrunk value (fit check / summary) still wins.
+        assert_eq!(astra(Some(8000)).responses_body(&request(Some(5000)), true)["max_output_tokens"], 5000);
+    }
+
+    /// /chat/completions (custom base_url) is exactly as before: core's
+    /// number is sent as max_completion_tokens, and effort is never sent.
+    #[test]
+    fn chat_completions_is_untouched_by_effort_and_cap_rules() {
+        let p = OpenAIProvider::new("k".into(), Some("m".into()), Some("https://openrouter.ai/api/v1".into()), None, None)
+            .unwrap()
+            .with_effort(Some("high".into()))
+            .unwrap();
+        let body = p.create_request_body(&request(None).messages, None, true, Some(32000), None);
+        assert_eq!(body["max_completion_tokens"], 32000);
+        assert!(body.get("reasoning").is_none() && body.get("reasoning_effort").is_none(), "{}", body);
     }
 
     /// The path rule, on the provider as registered: official API (the
