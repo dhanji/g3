@@ -237,6 +237,9 @@ struct GeminiUsageMetadata {
     /// Implicit-cache hits — a SUBSET of prompt_token_count.
     cached_content_token_count: Option<u32>,
     candidates_token_count: Option<u32>,
+    /// Thinking tokens: billed at the OUTPUT rate but NOT in candidates_token_count (measured 2026-12-05: Google's
+    /// Monitoring counted ~3x the output g3 had recorded for gemini-4-neon/carbon).
+    thoughts_token_count: Option<u32>,
     total_token_count: Option<u32>,
 }
 
@@ -436,7 +439,7 @@ fn convert_usage(metadata: Option<&GeminiUsageMetadata>) -> Usage {
             let cached = m.cached_content_token_count.unwrap_or(0);
             Usage {
                 prompt_tokens: m.prompt_token_count.unwrap_or(0).saturating_sub(cached),
-                completion_tokens: m.candidates_token_count.unwrap_or(0),
+                completion_tokens: m.candidates_token_count.unwrap_or(0) + m.thoughts_token_count.unwrap_or(0),
                 total_tokens: m.total_token_count.unwrap_or(0),
                 cache_creation_tokens: 0,
                 cache_read_tokens: cached,
@@ -1079,6 +1082,14 @@ mod tests {
         let u = convert_usage(Some(&m));
         assert_eq!(u.cache_read_tokens, 800);
         assert_eq!(u.prompt_tokens, 200, "uncached input only, as Anthropic reports it");
+    }
+
+    #[test]
+    fn thinking_tokens_are_billed_as_output() {
+        let m: GeminiUsageMetadata = serde_json::from_str(
+            r#"{"promptTokenCount":1000,"candidatesTokenCount":50,"thoughtsTokenCount":120,"totalTokenCount":1170}"#,
+        ).unwrap();
+        assert_eq!(convert_usage(Some(&m)).completion_tokens, 170, "thoughts are output tokens on the bill");
     }
 
     #[test]
