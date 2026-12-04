@@ -144,6 +144,28 @@ pub fn anthropic_api_url() -> String {
     }
 }
 
+/// The model's own output-token limit, where we have MEASURED it.
+///
+/// Source: `GET /v1/models` → `max_tokens`, read 2026-12-04. The API demands a
+/// `max_tokens` on every call, so "uncapped" means asking for this (Dhanji
+/// 2026-12-04: "why cap them at all?"). Measured the same day:
+///   * 128,000 is accepted and 128,001 is a 400 (Opus 5.5, Fable 5.2);
+///   * a 899k-token prompt with max_tokens 128,000 (over the 1M window in
+///     sum) is ACCEPTED on Haiku 5.5, so the output ask needs no clamp against
+///     the context window on this generation.
+/// `None` = not measured: the caller keeps its old default. Add a model by
+/// reading that endpoint, never from memory.
+pub fn output_token_limit(model: &str) -> Option<u32> {
+    match model {
+        "claude-fable-5-2" | "claude-fable-5-1" | "claude-fable-5"
+        | "claude-opus-5-5" | "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6"
+        | "claude-sonnet-5-5" | "claude-sonnet-5" | "claude-sonnet-4-6"
+        | "claude-haiku-5-5" => Some(128_000),
+        "claude-opus-4-5-20251101" | "claude-haiku-4-5-20251001" => Some(64_000),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AnthropicProvider {
     client: Client,
@@ -437,6 +459,7 @@ impl AnthropicProvider {
             .map_err(|e| anyhow!("Failed to create HTTP client: {}", e))?;
 
         let model = model.unwrap_or_else(|| "claude-3-5-sonnet-20241022".to_string());
+        let max_tokens = max_tokens.or_else(|| output_token_limit(&model)).unwrap_or(32768);
 
         debug!(
             "Initialized Anthropic provider '{}' with model: {}",
@@ -448,7 +471,7 @@ impl AnthropicProvider {
             name,
             api_key,
             model,
-            max_tokens: max_tokens.unwrap_or(32768),
+            max_tokens,
             temperature: temperature.unwrap_or(0.1),
             cache_config,
             enable_1m_context: enable_1m_context.unwrap_or(false),
@@ -1461,6 +1484,15 @@ struct AnthropicError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_limit_is_per_model_and_unknown_is_none() {
+        assert_eq!(output_token_limit("claude-opus-5-5"), Some(128_000));
+        assert_eq!(output_token_limit("claude-fable-5-2"), Some(128_000));
+        assert_eq!(output_token_limit("claude-haiku-4-5-20251001"), Some(64_000));
+        assert_eq!(output_token_limit("claude-opus-9"), None);
+        assert_eq!(output_token_limit(""), None);
+    }
 
     #[test]
     fn user_turn_stamp_is_sent_to_the_model_but_tool_results_are_untouched() {

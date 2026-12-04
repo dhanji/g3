@@ -98,7 +98,14 @@ pub fn resolve_max_tokens(config: &Config, provider_name: &str) -> u32 {
     // Use provider-specific defaults that match the provider implementations
     // These defaults should match what the providers use internally
     let provider_default = match provider_type {
-        "anthropic" => 32000,   // Anthropic provider defaults to 32768, we use 32000
+        // Anthropic: the model's own measured output limit (the API demands a
+        // number, so this is as uncapped as it gets), else the old default.
+        "anthropic" => {
+            let (_, config_name) = parse_provider_ref(provider_name);
+            config.providers.anthropic.get(config_name)
+                .and_then(|c| g3_providers::anthropic::output_token_limit(&c.model))
+                .unwrap_or(32000)
+        }
         "openai" => 32000,      // OpenAI models support large outputs
         // Gemini: the model's own measured output limit (thoughts count
         // against it), else the generic fallback for a model not measured.
@@ -323,10 +330,52 @@ mod tests {
         assert_eq!(get_max_tokens(&config_with_gemini("gemini-4-neon", Some(8192)), "gemini.default"), Some(8192));
     }
 
-    /// Anthropic and OpenAI defaults are untouched by the Gemini change.
+    // ── Anthropic output tokens ────────────────────────────────────────
+    //
+    // Dhanji 2026-12-04: "why cap them at all?" The API demands a number, so
+    // the most generous setting is the model's own maximum.
+
+    fn anthropic_model(model: &str, max_tokens: Option<u32>) -> g3_config::Config {
+        let mut config = config_with_anthropic("default", None);
+        let c = config.providers.anthropic.get_mut("default").unwrap();
+        c.model = model.to_string();
+        c.max_tokens = max_tokens;
+        config
+    }
+
     #[test]
-    fn other_providers_defaults_unchanged() {
-        assert_eq!(resolve_max_tokens(&config_with_anthropic("default", None), "anthropic.default"), 32000);
+    fn anthropic_defaults_to_the_models_own_output_limit() {
+        for m in ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+            assert_eq!(resolve_max_tokens(&anthropic_model(m, None), "anthropic.default"), 128_000, "{m}");
+        }
+        assert_eq!(resolve_max_tokens(&anthropic_model("claude-opus-4-5-20251101", None), "anthropic.default"), 64_000);
+    }
+
+    /// Asking above a model's limit is a 400 (measured: 128,001 on Opus 5.5),
+    /// so a model we have not measured keeps the old default.
+    #[test]
+    fn anthropic_unknown_model_keeps_the_old_default() {
+        assert_eq!(resolve_max_tokens(&anthropic_model("claude-opus-9", None), "anthropic.default"), 32000);
+    }
+
+    #[test]
+    fn anthropic_config_max_tokens_still_wins() {
+        assert_eq!(resolve_max_tokens(&anthropic_model("claude-opus-5-5", Some(8192)), "anthropic.default"), 8192);
+    }
+
+    /// The context-length fallback in lib.rs borrows `get_max_tokens` as a
+    /// guess at the WINDOW when nothing else is configured. The model-limit
+    /// default must never leak into it, or an unconfigured Anthropic window
+    /// would shrink from 200k to 128k.
+    #[test]
+    fn the_model_limit_default_never_leaks_into_get_max_tokens() {
+        assert_eq!(get_max_tokens(&anthropic_model("claude-opus-5-5", None), "anthropic.default"), None);
+        assert_eq!(get_max_tokens(&config_with_gemini("gemini-4-neon", None), "gemini.default"), None);
+    }
+
+    /// OpenAI is untouched: no OpenAI model's limit has been measured yet.
+    #[test]
+    fn openai_default_unchanged() {
         assert_eq!(resolve_max_tokens(&g3_config::Config::default(), "openai.default"), 32000);
     }
 
