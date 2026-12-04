@@ -24,6 +24,9 @@ pub struct CodeExecutor {
     /// HEARTBEAT_INTERVAL, and a test asserting the real 30s cadence would
     /// take a minute to prove one beat.
     heartbeat_interval: std::time::Duration,
+    /// Extra environment for every command this executor runs (e.g. G3_SESSION_ID, so a tool the agent runs can
+    /// name the session it is in — collider's `bin/kirk log --session`).
+    env: Vec<(String, String)>,
 }
 
 /// How often a running command reports that it is still running.
@@ -48,7 +51,14 @@ impl CodeExecutor {
     pub fn new() -> Self {
         Self {
             heartbeat_interval: HEARTBEAT_INTERVAL,
+            env: Vec::new(),
         }
+    }
+
+    /// The same executor, with `key=value` set in every command's environment.
+    pub fn with_env(mut self, key: &str, value: &str) -> Self {
+        self.env.push((key.to_string(), value.to_string()));
+        self
     }
 
     /// A executor whose heartbeat fires at `interval`. Tests only — see the
@@ -56,6 +66,7 @@ impl CodeExecutor {
     pub fn with_heartbeat_interval(interval: std::time::Duration) -> Self {
         Self {
             heartbeat_interval: interval,
+            env: Vec::new(),
         }
     }
 
@@ -371,7 +382,7 @@ impl CodeExecutor {
         if is_detached {
             // For detached commands, just spawn and return immediately
             let mut cmd = TokioCommand::new("bash");
-            cmd.arg("-c").arg(code);
+            cmd.arg("-c").arg(code).envs(self.env.iter().map(|(k, v)| (k, v)));
 
             // Set working directory if provided
             if let Some(dir) = working_dir {
@@ -393,6 +404,7 @@ impl CodeExecutor {
         let mut cmd = TokioCommand::new("bash");
         cmd.arg("-c")
             .arg(code)
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 

@@ -137,7 +137,10 @@ pub async fn execute_shell<W: UiWriter>(tool_call: &ToolCall, ctx: &ToolContext<
     debug!("Resolved command: {}", resolved_command);
     let escaped_command = shell_escape_command(&resolved_command);
 
-    let executor = g3_execution::CodeExecutor::new();
+    let mut executor = g3_execution::CodeExecutor::new();
+    if let Some(sid) = ctx.session_id {
+        executor = executor.with_env("G3_SESSION_ID", sid);   // a tool can name the session it runs in
+    }
 
     struct ToolOutputReceiver<'a, W: UiWriter> {
         ui_writer: &'a W,
