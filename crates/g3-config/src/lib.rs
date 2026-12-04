@@ -124,6 +124,10 @@ pub struct GeminiConfig {
     pub model: String,
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
+    /// generationConfig.thinkingConfig.thinkingLevel ("low" | "medium" | "high" | "xhigh", per model). Unset = the
+    /// model's own default (gemini-4-neon: HIGH). Gemini 3+ only; thinking cannot be turned off there.
+    #[serde(default)]
+    pub thinking_level: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

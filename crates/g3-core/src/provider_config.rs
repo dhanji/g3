@@ -305,6 +305,7 @@ mod tests {
                 model: model.to_string(),
                 max_tokens,
                 temperature: None,
+                thinking_level: None,
             },
         );
         config

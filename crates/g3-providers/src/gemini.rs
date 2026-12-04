@@ -68,9 +68,16 @@ pub struct GeminiProvider {
     max_tokens: u32,
     temperature: f32,
     name: String,
+    thinking_level: Option<String>,
 }
 
 impl GeminiProvider {
+    /// thinkingConfig.thinkingLevel for every request (None = the model's default). Gemini 3+.
+    pub fn with_thinking_level(mut self, level: Option<String>) -> Self {
+        self.thinking_level = level.map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty());
+        self
+    }
+
     pub fn new(
         api_key: String,
         model: Option<String>,
@@ -96,6 +103,7 @@ impl GeminiProvider {
             max_tokens,
             temperature: temperature.unwrap_or(0.1),
             name,
+            thinking_level: None,
         })
     }
 
@@ -199,6 +207,24 @@ struct GeminiGenerationConfig {
     max_output_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_config: Option<GeminiThinkingConfig>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiThinkingConfig {
+    thinking_level: String,
+}
+
+/// Gemini 3 and later fix their sampling (temperature 1.0 on Gemini 4) and IGNORE a custom temperature; 3.6+ answer
+/// one with deprecation warnings and are slated to 400 it. So we never send one to them (researched 2026-12-05,
+/// ai.google.dev "Gemini 3 developer guide" + "Get started with Gemini 4").
+fn sends_temperature(model: &str) -> bool {
+    let m = model.strip_prefix("models/").unwrap_or(model);
+    let major = m.strip_prefix("gemini-").and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|d| d.parse::<u32>().ok());
+    !matches!(major, Some(v) if v >= 3)
 }
 
 #[derive(Debug, Serialize)]
@@ -280,11 +306,16 @@ fn convert_messages(messages: &[Message]) -> (Vec<GeminiContent>, Option<GeminiC
 
     for msg in messages {
         match msg.role {
+            // EVERY system message, in order, one part each. g3 sends at least two (the agent's prompt, then the
+            // project context); keeping only the last silently dropped the agent's own prompt on every Gemini run
+            // until 2026-12-05 (collider's Kirk ran without his charter). Each part is its own paragraph.
             MessageRole::System => {
-                system_instruction = Some(GeminiContent {
-                    role: None,
-                    parts: vec![GeminiPart::text(msg.content.clone())],
-                });
+                if !msg.content.trim().is_empty() {
+                    system_instruction
+                        .get_or_insert_with(|| GeminiContent { role: None, parts: Vec::new() })
+                        .parts
+                        .push(GeminiPart::text(msg.content.clone()));
+                }
             }
             MessageRole::Assistant if !msg.tool_calls.is_empty() => {
                 let continuing = msg.continues_batch && batch_model_turn.is_some();
@@ -698,7 +729,12 @@ impl GeminiProvider {
             tools: request.tools.as_ref().map(|t| convert_tools(t)),
             generation_config: GeminiGenerationConfig {
                 max_output_tokens: request.max_tokens.or(Some(self.max_tokens)),
-                temperature: request.temperature.or(Some(self.temperature)),
+                temperature: if sends_temperature(&self.model) {
+                    request.temperature.or(Some(self.temperature))
+                } else {
+                    None
+                },
+                thinking_config: self.thinking_level.clone().map(|l| GeminiThinkingConfig { thinking_level: l }),
             },
         }
     }
@@ -1082,6 +1118,35 @@ mod tests {
         let u = convert_usage(Some(&m));
         assert_eq!(u.cache_read_tokens, 800);
         assert_eq!(u.prompt_tokens, 200, "uncached input only, as Anthropic reports it");
+    }
+
+    #[test]
+    fn every_system_message_reaches_the_model_in_order() {
+        let msgs = vec![
+            Message::new(MessageRole::System, "You are Kirk.".to_string()),
+            Message::new(MessageRole::System, "Project context.".to_string()),
+            Message::new(MessageRole::User, "hi".to_string()),
+        ];
+        let (_, sys) = convert_messages(&msgs);
+        let texts: Vec<_> = sys.unwrap().parts.into_iter().map(|p| p.text.unwrap()).collect();
+        assert_eq!(texts, vec!["You are Kirk.", "Project context."], "the agent prompt was dropped");
+    }
+
+    #[test]
+    fn gemini_3_and_later_get_no_temperature_and_thinking_level_is_opt_in() {
+        assert!(!sends_temperature("gemini-4-neon"));
+        assert!(!sends_temperature("models/gemini-3.6-flash"));
+        assert!(sends_temperature("gemini-2.5-flash"));
+        assert!(sends_temperature("gemini-2.0-flash"));
+        let p = GeminiProvider::new("k".into(), Some("gemini-4-neon".into()), None, None).unwrap();
+        let req = CompletionRequest { messages: vec![Message::new(MessageRole::User, "x".into())], max_tokens: None,
+                                      temperature: Some(0.3), stream: false, tools: None, disable_thinking: false };
+        let body = serde_json::to_value(p.build_request(&req)).unwrap();
+        assert!(body["generationConfig"].get("temperature").is_none(), "{body}");
+        assert!(body["generationConfig"].get("thinkingConfig").is_none(), "unset = the model's default");
+        let p = p.with_thinking_level(Some("Medium".into()));
+        let body = serde_json::to_value(p.build_request(&req)).unwrap();
+        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "medium");
     }
 
     #[test]
