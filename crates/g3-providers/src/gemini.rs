@@ -101,11 +101,24 @@ impl GeminiProvider {
 
     fn get_api_url(&self, stream: bool) -> String {
         let method = if stream { "streamGenerateContent" } else { "generateContent" };
-        format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{}:{}?key={}",
-            self.model, method, self.api_key
-        )
+        api_url(&base_url(std::env::var("GEMINI_BASE_URL").ok()), &self.model, method, &self.api_key)
     }
+}
+
+/// Google's endpoint unless `GEMINI_BASE_URL` names another (e.g. a local key proxy that swaps a
+/// dummy key for the real one, so the key never sits in the agent's config). Mirrors
+/// `ANTHROPIC_BASE_URL`. Unset or blank = Google, exactly as before.
+pub const GEMINI_DEFAULT_BASE: &str = "https://generativelanguage.googleapis.com";
+
+fn base_url(env: Option<String>) -> String {
+    match env.map(|v| v.trim().trim_end_matches('/').to_string()) {
+        Some(v) if !v.is_empty() => v,
+        _ => GEMINI_DEFAULT_BASE.to_string(),
+    }
+}
+
+fn api_url(base: &str, model: &str, method: &str, key: &str) -> String {
+    format!("{}/v1beta/models/{}:{}?key={}", base, model, method, key)
 }
 
 // ============================================================================
@@ -918,6 +931,21 @@ mod tests {
         assert_eq!(output_token_limit("models/gemini-4-carbon"), Some(32_768));
         assert_eq!(output_token_limit("gemini-3-pro-preview"), None);
         assert_eq!(output_token_limit(""), None);
+    }
+
+    #[test]
+    fn base_url_is_google_unless_gemini_base_url_names_another() {
+        assert_eq!(base_url(None), GEMINI_DEFAULT_BASE);
+        assert_eq!(base_url(Some("  ".into())), GEMINI_DEFAULT_BASE);
+        assert_eq!(base_url(Some("http://127.0.0.1:8788/".into())), "http://127.0.0.1:8788");
+        assert_eq!(
+            api_url(&base_url(None), "gemini-4-neon", "generateContent", "k"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent?key=k"
+        );
+        assert_eq!(
+            api_url("http://127.0.0.1:8788", "gemini-4-neon", "streamGenerateContent", "key-proxy:kirk"),
+            "http://127.0.0.1:8788/v1beta/models/gemini-4-neon:streamGenerateContent?key=key-proxy:kirk"
+        );
     }
 
     #[test]
